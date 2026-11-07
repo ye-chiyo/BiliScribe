@@ -113,7 +113,7 @@ async function biliGet(url, cookies = {}, referer = ORIGIN, options = {}) {
       if (!response.ok && !(options.redirect === 'manual' && [301, 302, 303, 307, 308].includes(response.status)))
         throw Object.assign(subtitleError(response.status === 429 ? 'rate_limited'
           : response.status === 401 ? 'auth_required'
-            : response.status === 403 ? 'upstream_api_error' : 'network_error',
+            : 'upstream_api_error',
         `B站请求失败 (${response.status})`), { httpStatus: response.status });
       return response;
     } catch (error) {
@@ -178,11 +178,14 @@ async function status(request, env) {
       uname: '', expires: null });
   try {
     const nav = await biliJson('https://api.bilibili.com/x/web-interface/nav', session.cookies);
-    if (!nav.isLogin)
+    if (nav.isLogin === false)
       return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
         uname: '', expires: null });
-    return json({ logged_in: true, state: 'logged_in', reason: 'ok', uname: nav.uname || '',
-      expires: Math.floor(session.savedAt / 1000) + 30 * 86400 });
+    if (nav.isLogin === true)
+      return json({ logged_in: true, state: 'logged_in', reason: 'ok', uname: nav.uname || '',
+        expires: Math.floor(session.savedAt / 1000) + 30 * 86400 });
+    return json({ logged_in: false, state: 'unknown_error', reason: 'upstream_api_error',
+      uname: '', expires: null });
   } catch (error) {
     if (error.reason === 'auth_required')
       return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
@@ -590,6 +593,18 @@ function validateSubtitleBody(body) {
   };
   if (!Array.isArray(body) || !body.every(isPlainObject))
     throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+  const isTime = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  for (const segment of body) {
+    if (Object.hasOwn(segment, 'from') && !isTime(segment.from))
+      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+    if (Object.hasOwn(segment, 'to') && !isTime(segment.to))
+      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+    if (Object.hasOwn(segment, 'content') && typeof segment.content !== 'string')
+      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+    if (Object.hasOwn(segment, 'from') && Object.hasOwn(segment, 'to') &&
+        segment.to < segment.from)
+      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+  }
   return body;
 }
 
@@ -658,6 +673,18 @@ function render(format, body, meta) {
   throw new Error(`不支持的格式: ${format}`);
 }
 
+function trackErrorResult(page, track, error) {
+  return {
+    status: 'error',
+    page,
+    lan: track?.lan || 'unk',
+    lan_doc: track?.lan_doc || track?.lan || '未知',
+    reason: error.reason || 'subtitle_api_error',
+    message: String(error.message || error),
+    files: [],
+  };
+}
+
 async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
   const parsed = await resolveVideo(rawUrl);
   const query = parsed.bvid ? `bvid=${parsed.bvid}` : `aid=${parsed.aid}`;
@@ -677,11 +704,7 @@ async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
     try {
       tracks = await subtitleTracks(info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
     } catch (error) {
-      result.track_errors.push({
-        status: 'error', page: pageNumber, lan: 'unk', lan_doc: '未知',
-        reason: error.reason || 'subtitle_api_error',
-        message: String(error.message || error), files: [],
-      });
+      result.track_errors.push(trackErrorResult(pageNumber, null, error));
       firstTrackError ||= error;
       continue;
     }
@@ -731,12 +754,7 @@ async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
           content: render(format, body, meta), format });
         result.tracks++;
       } catch (error) {
-        result.track_errors.push({
-          status: 'error', page: pageNumber, lan: track.lan || 'unk',
-          lan_doc: track.lan_doc || track.lan || '未知',
-          reason: error.reason || 'subtitle_api_error',
-          message: String(error.message || error), files: [],
-        });
+        result.track_errors.push(trackErrorResult(pageNumber, track, error));
         firstTrackError ||= error;
       }
     }

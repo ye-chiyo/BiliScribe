@@ -148,6 +148,28 @@ test('upstream HTTP 403 is neither authentication nor offline', async () => {
   assert.doesNotMatch(raw, new RegExp(responseBody));
 });
 
+test('upstream HTTP 429 remains rate-limited without claiming offline', async () => {
+  const responseBody = 'mock upstream rate-limit body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 429 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'rate_limited');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
+test('upstream HTTP 500 is an unknown error rather than offline', async () => {
+  const responseBody = 'mock upstream server-error body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 500 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'upstream_api_error');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
 test('nav transport failure reports offline without exposing transport details', async () => {
   const transportDetail = 'mock dns timeout secret';
   const { data, raw } = await statusScenario(() => {
@@ -175,6 +197,33 @@ test('unknown nav API failure is neither authentication nor offline', async () =
   assert.doesNotMatch(raw, new RegExp(apiDetail));
   assert.doesNotMatch(raw, new RegExp(navSession));
 });
+
+test('explicit nav isLogin false requires authentication', async () => {
+  const { data } = await statusScenario(() => responseJson({
+    code: 0, data: { isLogin: false, uname: '' },
+  }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'auth_required');
+  assert.equal(data.reason, 'auth_required');
+  assert.notEqual(data.offline, true);
+});
+
+for (const navData of [
+  { uname: 'missing boolean' },
+  { isLogin: 'true', uname: 'non-boolean' },
+]) {
+  test(`nav isLogin ${JSON.stringify(navData.isLogin)} is an upstream unknown error`, async () => {
+    const { data } = await statusScenario(() => responseJson({
+      code: 0, data: navData,
+    }));
+
+    assert.equal(data.logged_in, false);
+    assert.equal(data.state, 'unknown_error');
+    assert.equal(data.reason, 'upstream_api_error');
+    assert.notEqual(data.offline, true);
+  });
+}
 
 test('successful nav response reports an authenticated session', async () => {
   const { data, raw } = await statusScenario(() => responseJson({

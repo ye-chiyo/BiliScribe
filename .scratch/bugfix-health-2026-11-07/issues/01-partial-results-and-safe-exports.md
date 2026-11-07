@@ -43,6 +43,9 @@
 - 若所有轨道均失败且没有任何文件，仍返回首个底层错误；正文 403 的签名刷新流程保持原行为。
 - 新增公开 `/api/extract` 回归覆盖同语言双轨名称/正文映射、跨请求稳定性、网络失败、解析失败、`partial` 和全失败首错保留。全部 B 站请求使用 mock。
 - 最终审查修复分支复验：Worker 57 passed，Python 126 passed，离线维护 5 passed；`compileall` 和 `git diff --check` 通过。
+- 第二轮 review 修复把两处重复 `track_errors` 对象收敛为 `trackErrorResult(page, track, error)`；现有 `partial`、全失败首错和跨页结果行为保持由公开测试覆盖。
+- 延期架构判断：暂不拆分 `extract_one` 的单轨处理/分页聚合职责，也暂不引入贯穿 bvid、aid、cid、cookies、owner 的显式 extraction context。这两项会扩大并发与签名刷新路径的改动面，留待独立架构票评估。
+- 第二轮最终复验：Worker 66 passed、Python 131 passed、离线维护 5 passed；`compileall` 与 `git diff --check` 通过。
 
 验证命令与结果（Python 3.13.13，所有外部 B 站、音频和 ASR 边界均 mock）：
 

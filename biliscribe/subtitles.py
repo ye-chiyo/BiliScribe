@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]')
@@ -125,10 +126,28 @@ def normalize_formats(formats: list[str]) -> list[str]:
 
 
 def validate_subtitle_body(body) -> list[dict]:
-    """Accept the existing segment-list schema while rejecting other shapes."""
-    if not isinstance(body, list) or any(
-            not isinstance(segment, dict) for segment in body):
+    """Validate present segment fields while preserving missing-field tolerance."""
+    if not isinstance(body, list) or any(not isinstance(segment, dict)
+                                         for segment in body):
         raise ValueError("subtitle body must be a list of segment objects")
+    for segment in body:
+        for field in ("from", "to"):
+            if field in segment:
+                value = segment[field]
+                try:
+                    finite = math.isfinite(value)
+                except (OverflowError, TypeError):
+                    finite = False
+                if (isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not finite or value < 0):
+                    raise ValueError(
+                        f"subtitle segment {field} must be a finite non-negative number")
+        if "content" in segment and not isinstance(segment["content"], str):
+            raise ValueError("subtitle segment content must be a string")
+        if ("from" in segment and "to" in segment
+                and segment["to"] < segment["from"]):
+            raise ValueError("subtitle segment end time must not precede start time")
     return body
 
 
