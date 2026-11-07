@@ -38,6 +38,14 @@ function bytesToBase64(bytes) {
   return btoa(result).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
+async function sessionCacheScope(cookies) {
+  const sessionCredential = cookies?.SESSDATA;
+  if (!sessionCredential) throw subtitleError('auth_required', '登录状态已失效，请重新登录。');
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(`biliscribe-subtitle-cache-v1\0${sessionCredential}`));
+  return bytesToBase64(new Uint8Array(digest));
+}
+
 function base64ToBytes(value) {
   const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
   return Uint8Array.from(binary, char => char.charCodeAt(0));
@@ -444,7 +452,10 @@ function validationFailure(reason) {
 function trackEnvelope(tracks, bvid, aid, cid) {
   return { version: SUBTITLE_POLICY_VERSION, bvid, aid, cid, entries: tracks.map(track => {
     const proof = trackApprovals.get(track);
-    return { track: { ...track }, source: proof.source, context: [proof.bvid, proof.aid, proof.cid], fingerprint: proof.fingerprint,
+    const safeUrl = new URL(normalizeSubtitleUrl(track.subtitle_url));
+    const cachedTrack = { ...track, subtitle_url: `${safeUrl.origin}${safeUrl.pathname}` };
+    return { track: cachedTrack, source: proof.source, context: [proof.bvid, proof.aid, proof.cid],
+      fingerprint: trackFingerprint(cachedTrack),
       approvedAt: proof.approvedAt };
   }) };
 }
@@ -470,7 +481,8 @@ function restoreTracks(cached, bvid, aid, cid, ownerMid) {
 
 async function subtitleTracks(bvid, aid, cid, cookies, ownerMid) {
   const referer = `https://www.bilibili.com/video/${bvid}`;
-  const cacheKey = `tracks:${bvid}:${aid}:${cid}`;
+  const cacheScope = await sessionCacheScope(cookies);
+  const cacheKey = `tracks:${cacheScope}:${bvid}:${aid}:${cid}`;
   const cached = cacheRead(cacheKey);
   const restored = restoreTracks(cached, bvid, aid, cid, ownerMid);
   if (restored.length) return restored;
@@ -521,7 +533,8 @@ async function subtitleTracks(bvid, aid, cid, cookies, ownerMid) {
 }
 
 async function refreshSubtitleTracks(bvid, aid, cid, cookies, ownerMid) {
-  cacheDelete(`tracks:${bvid}:${aid}:${cid}`);
+  const cacheScope = await sessionCacheScope(cookies);
+  cacheDelete(`tracks:${cacheScope}:${bvid}:${aid}:${cid}`);
   return subtitleTracks(bvid, aid, cid, cookies, ownerMid);
 }
 
@@ -542,7 +555,8 @@ async function primeSession(cookies, bvid) {
 async function subtitleBody(track, bvid, aid, cid, cookies, ownerMid) {
   validateTrack(track, bvid, aid, cid, ownerMid);
   const absolute = new URL(normalizeSubtitleUrl(track.subtitle_url));
-  const key = `body:${JSON.stringify([bvid, aid, cid, absolute.origin + absolute.pathname])}`;
+  const cacheScope = await sessionCacheScope(cookies);
+  const key = `body:${cacheScope}:${JSON.stringify([bvid, aid, cid, absolute.origin + absolute.pathname])}`;
   const cached = cacheRead(key);
   if (cached) return cached;
   let response;
