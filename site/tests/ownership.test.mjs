@@ -112,7 +112,7 @@ test('legacy opaque subtitle reports unverified instead of foreign ownership', a
 
 for (const [settings, reason] of [
   [{ modern: new Uint8Array([10, 128]) }, 'subtitle_parse_error'],
-  [{ modernStatus: 503 }, 'network_error'],
+  [{ modernStatus: 503 }, 'upstream_api_error'],
   [{ modernStatus: 401 }, 'auth_required'],
   [{ modernStatus: 429 }, 'rate_limited'],
   [{ legacyCode: -101 }, 'auth_required'],

@@ -122,6 +122,47 @@ def test_modern_identity_conflict_survives_empty_legacy_response(tmp_path):
     assert all(request.url.host != "aisubtitle.hdslb.com" for request in requests)
 
 
+@pytest.mark.parametrize("invalid_segment", [
+    {"from": "not-a-time", "to": 2, "content": "非法起点"},
+    {"from": 10 ** 400, "to": 2, "content": "不可表示的有限时间"},
+    {"from": 1, "to": 2, "content": {"not": "text"}},
+    {"from": 3, "to": 2, "content": "反向时间"},
+], ids=["non-numeric-time", "unrepresentable-time", "non-string-content",
+        "reversed-times"])
+def test_invalid_present_segment_fields_never_reach_cache_or_export(
+        tmp_path, invalid_segment):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=[invalid_segment]
+    ) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path)
+
+    assert raised.value.reason == "subtitle_parse_error"
+    assert not list((tmp_path / "exports").glob("*"))
+    assert not list((tmp_path / "cache").glob("*_body.json"))
+
+
+def test_missing_segment_fields_remain_valid_for_export(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    body = [
+        {},
+        {"content": "只有正文"},
+        {"from": 0, "to": 1, "content": "完整片段"},
+    ]
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body
+    ) as (client, _):
+        result = extract(client, tmp_path, fmts=["json"])
+
+    assert result["status"] == "ok"
+    assert result["track_results"][0]["body"] == body
+    exported = json.loads(Path(result["files"][0]).read_text(encoding="utf-8"))
+    assert exported["body"] == body
+
+
 @pytest.mark.parametrize("settings, reason", [
     ({"modern": b"\x0a\x80"}, "subtitle_parse_error"),
     ({"modern_status": 503}, "network_error"),

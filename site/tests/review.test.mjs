@@ -193,6 +193,52 @@ test('cloud extraction rejects non-segment subtitle bodies before export and cac
   });
 });
 
+for (const invalidSegment of [
+  { from: 'not-a-time', to: 2, content: '非法起点' },
+  { from: 1, to: 2, content: { not: 'text' } },
+  { from: 3, to: 2, content: '反向时间' },
+]) {
+  test(`cloud extraction rejects invalid segment fields: ${JSON.stringify(invalidSegment)}`, async () => {
+    let bodyCalls = 0;
+    await withCloud({
+      modernTracks: ownedTrack,
+      body: () => {
+        bodyCalls++;
+        return bodyCalls === 1
+          ? [invalidSegment]
+          : [{ from: 4, to: 5, content: '未污染的云端缓存' }];
+      },
+    }, async ({ extract }) => {
+      const rejected = (await (await extract({ fmts: ['json'] })).json()).results[0];
+      assert.equal(rejected.status, 'error');
+      assert.equal(rejected.reason, 'subtitle_parse_error');
+      assert.deepEqual(rejected.files, []);
+
+      const accepted = (await (await extract({ fmts: ['json'] })).json()).results[0];
+      assert.equal(accepted.status, 'ok');
+      assert.equal(JSON.parse(accepted.files[0].content).body[0].content,
+        '未污染的云端缓存');
+      assert.equal(bodyCalls, 2);
+    });
+  });
+}
+
+test('cloud extraction preserves missing segment fields', async () => {
+  const body = [
+    {},
+    { content: '只有正文' },
+    { from: 0, to: 1, content: '完整片段' },
+  ];
+  await withCloud({
+    modernTracks: ownedTrack,
+    body,
+  }, async ({ extract }) => {
+    const result = (await (await extract({ fmts: ['json'] })).json()).results[0];
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(JSON.parse(result.files[0].content).body, body);
+  });
+});
+
 const sameLanguageTracks = metadata => {
   const prefix = metadata.searchParams.get('pid') + metadata.searchParams.get('oid');
   return [
@@ -230,7 +276,7 @@ test('same-language cloud tracks use stable distinct file identities', async () 
 });
 
 for (const [failure, reason] of [
-  [() => new Response('mock upstream failure', { status: 503 }), 'network_error'],
+  [() => new Response('mock upstream failure', { status: 503 }), 'upstream_api_error'],
   [() => 'non-array body', 'subtitle_parse_error'],
 ]) {
   test(`later cloud track ${reason} preserves earlier output as partial`, async () => {
@@ -270,7 +316,7 @@ test('cloud extraction still reports the first underlying error when every track
   }, async ({ extract }) => {
     const result = (await (await extract({ fmts: ['txt'] })).json()).results[0];
     assert.equal(result.status, 'error');
-    assert.equal(result.reason, 'network_error');
+    assert.equal(result.reason, 'upstream_api_error');
     assert.deepEqual(result.files, []);
   });
 });

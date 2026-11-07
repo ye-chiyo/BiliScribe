@@ -24,6 +24,9 @@
 - Worker mocks cover an authenticated nav response, API-code authentication failure, HTTP 401 authentication failure, thrown transport failure, and unknown API-code failure. Client behavior tests cover the corresponding login, retry, and unknown-status actions.
 - 2026-11-08 review fix: arbitrary HTTP 403 responses are classified as `unknown_error/upstream_api_error`, never `auth_required` or `offline`; HTTP 401 and explicit Bilibili authentication codes remain `auth_required`. Subtitle-body 403 still follows the separate `subtitle_signature_expired` refresh path.
 - Public Worker regression now covers a generic nav HTTP 403 and asserts that its raw body is not echoed. The unknown nav API-code public regression expects the renamed `upstream_api_error` reason, and the client behavior fixture uses the same reason.
+- 2026-11-08 second review: Worker HTTP classification now reserves `network_error/offline` for actual fetch/transport exceptions. Non-OK 401 is `auth_required`, 429 is `rate_limited`, and every other status, including 403/500, is `upstream_api_error`; body 403 still enters signature refresh. Nav payload classification now requires literal booleans: only `isLogin === false` is auth-required, `isLogin === true` is logged in, and missing/non-boolean values are upstream unknown errors.
+- Public status regressions cover 401, 403, 429, 500, thrown transport failure, literal false, literal true, missing boolean and string boolean.
+- Second-review integrated Worker suite: 66 passed.
 - Focused validation: `npm run build; node --test --test-name-pattern "status|nav|HTTP authentication" tests/worker.test.mjs` — 6 passed. `node --test tests/client.test.mjs` — 3 passed.
 - Integrated Worker suite after the 2026-11-08 review fix: `npm run build; npm test` — 57 passed, including ownership, Ticket 06 session-cache isolation, review regressions, Worker, and status UI tests.
 - `git diff --check` passed.
