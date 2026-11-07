@@ -23,7 +23,7 @@
 - The page offers a fresh QR login for `auth_required`, retries `/api/status` for explicit offline or unknown API failures, and does not claim that the cloud session was removed on those paths.
 - Worker mocks cover an authenticated nav response, API-code authentication failure, HTTP 401 authentication failure, thrown transport failure, and unknown API-code failure. Client behavior tests cover the corresponding login, retry, and unknown-status actions.
 - Focused validation: `npm run build; node --test --test-name-pattern "status|nav|HTTP authentication" tests/worker.test.mjs` — 6 passed. `node --test tests/client.test.mjs` — 3 passed.
-- Relevant Worker suite: `npm run build; npm test` — 48 passed, including ownership, Worker, and status UI tests.
+- Integrated Worker suite: `npm run build; npm test` — 49 passed, including ownership, Ticket 06 session-cache isolation, Worker, and status UI tests.
 - `git diff --check` passed.
 
 ## Remaining risk
