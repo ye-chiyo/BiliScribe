@@ -24,7 +24,7 @@
 - `extract_one` 返回 `track_results`（成功正文与各自文件引用）和 `track_errors`（稳定 page/lan/reason/message）。
 - 同页同语言多资源以稳定资源 ID 的短哈希消歧；所有本地字幕、ASR 与 MCP 写文件均使用 `biliscribe.exports.write_export` 的排他创建。
 - 轨道请求失败不会提前丢弃其他轨道：先失败后成功、先前成功后续失败、跨分 P 后续发现失败均保留可用产物并归并为 `partial`；没有任何成功产物时仍抛出原始 `BiliError`。
-- 归属校验仍发生在正文获取、缓存和导出前；本次未修改云端 Worker、云 ASR 或本地 ASR capability 边界。
+- 归属校验仍发生在正文获取、缓存和导出前；本地 ASR 和云端 ASR capability 边界未改变。
 
 新增公开行为回归：
 
@@ -35,6 +35,14 @@
 - `test_repeated_subtitle_export_does_not_replace_existing_file`
 - `test_repeated_asr_export_does_not_replace_existing_file`
 - `test_export_uses_a_new_name_instead_of_overwriting`（共享 writer 契约）
+
+2026-11-08 审查修复补齐云端共享字幕路径：
+
+- 云端同页同语言多轨使用规范化资源地址的短 SHA-256 身份生成稳定后缀；查询签名不进入身份，因此签名刷新不会改变文件名。
+- 云端逐轨捕获网络、解析和归属错误，已有文件继续返回并归并为 `partial`；`track_errors` 固定包含 page、lan、reason、message 和空 files。
+- 若所有轨道均失败且没有任何文件，仍返回首个底层错误；正文 403 的签名刷新流程保持原行为。
+- 新增公开 `/api/extract` 回归覆盖同语言双轨名称/正文映射、跨请求稳定性、网络失败、解析失败、`partial` 和全失败首错保留。全部 B 站请求使用 mock。
+- 最终审查修复分支复验：Worker 57 passed，Python 126 passed，离线维护 5 passed；`compileall` 和 `git diff --check` 通过。
 
 验证命令与结果（Python 3.13.13，所有外部 B 站、音频和 ASR 边界均 mock）：
 

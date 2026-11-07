@@ -137,6 +137,17 @@ test('HTTP authentication failure uses the owned auth reason without echoing the
   assert.doesNotMatch(raw, new RegExp(responseBody));
 });
 
+test('upstream HTTP 403 is neither authentication nor offline', async () => {
+  const responseBody = 'mock upstream WAF body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 403 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'upstream_api_error');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
 test('nav transport failure reports offline without exposing transport details', async () => {
   const transportDetail = 'mock dns timeout secret';
   const { data, raw } = await statusScenario(() => {
@@ -159,7 +170,7 @@ test('unknown nav API failure is neither authentication nor offline', async () =
 
   assert.equal(data.logged_in, false);
   assert.equal(data.state, 'unknown_error');
-  assert.equal(data.reason, 'subtitle_api_error');
+  assert.equal(data.reason, 'upstream_api_error');
   assert.notEqual(data.offline, true);
   assert.doesNotMatch(raw, new RegExp(apiDetail));
   assert.doesNotMatch(raw, new RegExp(navSession));

@@ -22,8 +22,10 @@
 - Status error responses omit upstream messages, raw bodies, Cookie values, authentication headers, and encrypted browser-session tokens. Mock-only assertions verify that synthetic `SESSDATA` and sensitive marker strings never appear in responses.
 - The page offers a fresh QR login for `auth_required`, retries `/api/status` for explicit offline or unknown API failures, and does not claim that the cloud session was removed on those paths.
 - Worker mocks cover an authenticated nav response, API-code authentication failure, HTTP 401 authentication failure, thrown transport failure, and unknown API-code failure. Client behavior tests cover the corresponding login, retry, and unknown-status actions.
+- 2026-11-08 review fix: arbitrary HTTP 403 responses are classified as `unknown_error/upstream_api_error`, never `auth_required` or `offline`; HTTP 401 and explicit Bilibili authentication codes remain `auth_required`. Subtitle-body 403 still follows the separate `subtitle_signature_expired` refresh path.
+- Public Worker regression now covers a generic nav HTTP 403 and asserts that its raw body is not echoed. The unknown nav API-code public regression expects the renamed `upstream_api_error` reason, and the client behavior fixture uses the same reason.
 - Focused validation: `npm run build; node --test --test-name-pattern "status|nav|HTTP authentication" tests/worker.test.mjs` — 6 passed. `node --test tests/client.test.mjs` — 3 passed.
-- Integrated Worker suite: `npm run build; npm test` — 49 passed, including ownership, Ticket 06 session-cache isolation, Worker, and status UI tests.
+- Integrated Worker suite after the 2026-11-08 review fix: `npm run build; npm test` — 57 passed, including ownership, Ticket 06 session-cache isolation, review regressions, Worker, and status UI tests.
 - `git diff --check` passed.
 
 ## Remaining risk

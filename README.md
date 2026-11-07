@@ -1,13 +1,13 @@
 # BiliScribe · B站视频字幕本地提取工具
 
 粘贴一个 B 站视频链接，提取其中文/英文 CC 或 AI 字幕，导出为 **SRT / VTT / TXT / JSON / Markdown**。
-本地版在电脑上运行，登录凭证保存在项目 `data/cookies.json`；工具提取 B 站已经提供的 CC/AI 字幕，**不包含 ASR 语音识别**。
+本地版在电脑上运行，登录凭证保存在项目 `data/cookies.json`；工具优先提取 B 站已经提供的 CC/AI 字幕，并支持在确认无字幕时启用**可选本地 ASR**（需额外安装依赖）。
 
 当前版本：**v0.3.1**（深色影院风网页控制台 · 字幕归属校验）
 
 ## 云端版本
 
-私有 Sites 站点：[BiliScribe Cloud](https://biliscribe-cloud.shatancool1981.chatgpt.site)。云端版源代码在 [`site/`](site/)；它是原生 JavaScript Worker/Sites，不读取本机 `data/cookies.json`，首次使用需单独扫码登录。凭证加密后保存在浏览器的 HttpOnly、Secure、SameSite 会话 Cookie 中；字幕最多在 Worker 实例内存缓存 24 小时，实例回收即清除，导出由浏览器下载且不会永久保存。云端每次最多处理 3 个链接、单视频 8 个分 P；本地版适合更大的批量任务。
+私有 Sites 站点：[BiliScribe Cloud](https://biliscribe-cloud.shatancool1981.chatgpt.site)。云端版源代码在 [`site/`](site/)；它是原生 JavaScript Worker/Sites，不读取本机 `data/cookies.json`，首次使用需单独扫码登录。云端仅提取视频已有的 CC/AI 字幕，不执行 ASR。凭证加密后保存在浏览器的 HttpOnly、Secure、SameSite 会话 Cookie 中；字幕最多在 Worker 实例内存缓存 24 小时，实例回收即清除，导出由浏览器下载且不会永久保存。云端每次最多处理 3 个链接、单视频 8 个分 P；本地版适合更大的批量任务。
 
 ## 功能
 
@@ -17,6 +17,7 @@
 - 字幕语言可选：**仅中文（默认）/ 全部语言 / 仅英文**（网页分段切换，命令行 `--langs`）
 - 默认导出 Markdown 笔记；也可选择 SRT（带时间轴，可挂字幕播放）、VTT、纯文本 TXT、原始 JSON
 - 本地网页控制台（浏览器操作）+ 命令行两种用法
+- 可选本地 ASR 回退：默认关闭，仅在字幕查询确认无轨后按入口设置启用，输出明确标注为机器转写
 - 作业**串行队列**：多个提取任务自动排队，避免并发触发 B 站限流
 - 自动限速、设备指纹预热、有限退避重试与 24 小时本地缓存；缓存按视频/资源隔离，并在缓存和导出前验证字幕归属
 - 8765 端口被占用时自动向后寻找可用端口

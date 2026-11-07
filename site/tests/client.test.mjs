@@ -75,7 +75,7 @@ test('offline status retries status without asking for a new login', async () =>
 
 test('unknown status failure retries without claiming the session expired', async () => {
   const { element: getElement, calls } = await loadClient({
-    logged_in: false, state: 'unknown_error', reason: 'subtitle_api_error',
+    logged_in: false, state: 'unknown_error', reason: 'upstream_api_error',
   });
 
   assert.equal(getElement('reloginText').textContent, '刷新登录状态');
