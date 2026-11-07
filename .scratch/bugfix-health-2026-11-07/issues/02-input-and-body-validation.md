@@ -26,6 +26,7 @@
 - 定向回归：`python -m pytest tests/test_core.py tests/test_mcp.py tests/test_ownership_extraction.py -q`，96 passed。
 - 默认全套：`python -m pytest -q`，116 passed。
 - 额外离线维护：`python -m unittest tests.test_offline_maintenance -v`，5 passed。
+- 合并 ticket 06 后的集成尖端复验：Python 116 passed、离线维护 5 passed；`npm run build` 通过，`npm test` 40 passed。
 - 外部边界：测试全部使用 mock/临时文件，未访问真实 B 站、下载真实音频或加载 ASR 模型。
 
 剩余风险：真实上游若返回新的正文 schema 变体，首版会按 `subtitle_parse_error` 拒绝；需要在取得脱敏真实样本后显式扩展契约。
