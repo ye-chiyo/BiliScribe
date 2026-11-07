@@ -18,6 +18,7 @@ from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
 from .service import extract_one
+from .subtitles import normalize_formats
 
 MAX_AUDIO_MB = int(os.environ.get("BILISCRIBE_ASR_MAX_AUDIO_MB", "512"))
 MAX_AUDIO_SECONDS = int(os.environ.get("BILISCRIBE_ASR_MAX_DURATION_SECONDS", "7200"))
@@ -144,6 +145,7 @@ def extract_subtitles(url: str, formats: list[str] | None = None,
 
     This tool does not download video audio or invoke ASR when subtitles are absent.
     """
+    selected_formats = normalize_formats(formats if formats is not None else ["md"])
     if not load_credentials():
         raise RuntimeError("未登录；请先运行 python -m biliscribe login")
     out = Path(output_dir).expanduser().resolve() if output_dir else OUTPUT_DIR.resolve()
@@ -153,14 +155,21 @@ def extract_subtitles(url: str, formats: list[str] | None = None,
         status = client.nav()
         if status.get("isLogin") is False:
             raise RuntimeError("B 站登录凭证已失效")
-        result = extract_one(client, url, formats or ["md"], pages,
-                             languages or ["zh"], out, logs.append)
+        try:
+            result = extract_one(client, url, selected_formats, pages,
+                                 languages or ["zh"], out, logs.append)
+        except BiliError as e:
+            raise RuntimeError(f"{e.reason}: {e.message}") from None
     return {"result": result, "logs": logs}
 
 
 @mcp.tool()
 def transcribe_local_audio(audio_path: str, output_format: str | None = None) -> dict:
     """Transcribe a local audio file; returns sentence segments and optional export path."""
+    export_format = (
+        normalize_formats([output_format])[0]
+        if output_format is not None else None
+    )
     if not ASR_ENABLED:
         raise RuntimeError("本地 ASR 未启用；设置 BILISCRIBE_ASR_ENABLED=true 后重启 MCP")
     source = _audio_path(audio_path)
@@ -174,10 +183,8 @@ def transcribe_local_audio(audio_path: str, output_format: str | None = None) ->
             segments = engine.transcribe(wav_path, language="zh")
     body = segments_to_body(segments)
     export_path = None
-    if output_format:
-        fmt = output_format.lower().strip()
-        if fmt not in subs_mod.CONVERTERS:
-            raise ValueError("output_format 须为 srt、vtt、txt、json 或 md")
+    if export_format:
+        fmt = export_format
         output_dir = Path(os.environ.get("BILISCRIBE_MCP_OUTPUT_DIR", OUTPUT_DIR)).expanduser()
         output_dir.mkdir(parents=True, exist_ok=True)
         output_dir = output_dir.resolve()

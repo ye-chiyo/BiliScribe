@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from biliscribe.api import BiliError, extract_urls, parse_video_url
-from biliscribe.cli import build_parser
+from biliscribe.cli import build_parser, main
 from biliscribe.service import _pick_tracks, extract_one, parse_pages_spec
 from biliscribe.service import JobManager
 from biliscribe.asr import LocalAudioSource, Segment, segments_to_body
@@ -126,6 +126,56 @@ def test_linked_page_and_language_filter():
         assert client.cids == [102]
         assert result["status"] == "no_subtitle"
         assert result["no_subtitle_pages"] == [2]
+
+
+@pytest.mark.parametrize("formats", [[], ["md", "wat"], ["md", ""], ["md", "SRT", "bogus"]])
+def test_extract_rejects_invalid_formats_before_network(tmp_path, formats):
+    class Client:
+        def resolve(self, url):
+            raise AssertionError("非法格式不得开始网络处理")
+
+    with pytest.raises(ValueError) as raised:
+        extract_one(
+            Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+            formats, "all", ["zh"], tmp_path, lambda msg: None,
+        )
+
+    assert getattr(raised.value, "reason", None) == "invalid_format"
+
+
+def test_web_rejects_invalid_formats_before_login_check(monkeypatch):
+    from fastapi.testclient import TestClient
+    import biliscribe.web.server as server
+
+    monkeypatch.setattr(
+        server, "load_credentials",
+        lambda: (_ for _ in ()).throw(AssertionError("非法格式不得检查登录状态")),
+    )
+    response = TestClient(server.create_app()).post(
+        "/api/extract",
+        json={"urls": "https://www.bilibili.com/video/BV11gYd6UEPv/",
+              "fmts": ["md", "bogus"]},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_format"
+
+
+def test_cli_rejects_invalid_formats_before_login_check(monkeypatch, capsys):
+    import biliscribe.cli as cli
+
+    monkeypatch.setattr(
+        cli, "load_credentials",
+        lambda: (_ for _ in ()).throw(AssertionError("非法格式不得检查登录状态")),
+    )
+
+    code = main([
+        "extract", "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        "--fmts", "md,bogus",
+    ])
+
+    assert code == 2
+    assert "invalid_format" in capsys.readouterr().out
 
 
 def test_extract_writes_selected_language():
@@ -543,6 +593,30 @@ def test_default_markdown_chinese():
         assert job["stage"] == "queued"
         assert job["progress_mode"] == "waiting"
         assert job["elapsed_seconds"] >= 0
+
+
+def test_job_manager_rejects_invalid_formats_before_asr_creation(
+        tmp_path, monkeypatch):
+    import biliscribe.service as service
+
+    monkeypatch.setenv("BILISCRIBE_ASR_ENABLED", "true")
+    monkeypatch.setattr(
+        service, "ParaformerEngine",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("非法格式不得创建 ASR 模型")
+        ),
+    )
+    manager = JobManager()
+
+    with pytest.raises(ValueError) as raised:
+        manager.create(
+            "https://www.bilibili.com/video/BV11gYd6UEPv/",
+            fmts=["md", "bogus"], out_dir=str(tmp_path),
+            asr_enabled=True,
+        )
+
+    assert getattr(raised.value, "reason", None) == "invalid_format"
+    assert manager.jobs == {}
 
 
 def test_expired_credentials_are_reported():

@@ -97,6 +97,41 @@ CONVERTERS = {
 }
 
 
+class InvalidFormatError(ValueError):
+    """A request-level format error safe to expose at every public entry point."""
+
+    reason = "invalid_format"
+
+    def __init__(self):
+        super().__init__(
+            "invalid_format: 格式须为非空列表，且只能包含 srt、vtt、txt、json 或 md"
+        )
+
+
+def normalize_formats(formats: list[str]) -> list[str]:
+    """Validate the full requested format set and return normalized unique names."""
+    if not isinstance(formats, (list, tuple)) or not formats:
+        raise InvalidFormatError()
+    normalized: list[str] = []
+    for value in formats:
+        if not isinstance(value, str):
+            raise InvalidFormatError()
+        fmt = value.strip().lower()
+        if fmt not in CONVERTERS:
+            raise InvalidFormatError()
+        if fmt not in normalized:
+            normalized.append(fmt)
+    return normalized
+
+
+def validate_subtitle_body(body) -> list[dict]:
+    """Accept the existing segment-list schema while rejecting other shapes."""
+    if not isinstance(body, list) or any(
+            not isinstance(segment, dict) for segment in body):
+        raise ValueError("subtitle body must be a list of segment objects")
+    return body
+
+
 def render(fmt: str, body: list[dict], meta: dict | None = None) -> str:
     fn = CONVERTERS[fmt][0]
     return fn(body, meta) if fmt in ("json", "md") else fn(body)

@@ -27,6 +27,82 @@ def test_capabilities_are_available_over_mcp():
     assert payload["max_audio_mb"] > 0
 
 
+@pytest.mark.parametrize("formats", [[], ["md", "bogus"], ["md", ""]])
+def test_extract_tool_rejects_invalid_formats_before_credentials(
+        formats, monkeypatch):
+    monkeypatch.setattr(
+        mcp_server, "load_credentials",
+        lambda: (_ for _ in ()).throw(AssertionError("非法格式不得读取凭证")),
+    )
+
+    with pytest.raises(Exception, match="invalid_format"):
+        asyncio.run(mcp_server.mcp.call_tool(
+            "extract_subtitles",
+            {"url": "https://www.bilibili.com/video/BV11gYd6UEPv/",
+             "formats": formats},
+        ))
+
+
+@pytest.mark.parametrize("output_format", ["", "bogus", "srt,bogus"])
+def test_transcribe_tool_rejects_invalid_export_format_before_audio(
+        output_format, monkeypatch):
+    monkeypatch.setattr(mcp_server, "ASR_ENABLED", True)
+    monkeypatch.setattr(
+        mcp_server, "_audio_path",
+        lambda path: (_ for _ in ()).throw(AssertionError("非法格式不得读取音频")),
+    )
+
+    with pytest.raises(Exception, match="invalid_format"):
+        asyncio.run(mcp_server.mcp.call_tool(
+            "transcribe_local_audio",
+            {"audio_path": "unused.mp3", "output_format": output_format},
+        ))
+
+
+def test_extract_tool_reports_malformed_body_reason(tmp_path, monkeypatch):
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def nav(self):
+            return {"isLogin": True}
+
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123,
+                "title": "mock", "owner": "UP",
+                "pages": [{"page": 1, "cid": 101, "part": "正片"}],
+            }
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return [{
+                "lan": "ai-zh", "lan_doc": "中文",
+                "subtitle_url": "https://aisubtitle.hdslb.com/mock",
+            }]
+
+        def fetch_subtitle(self, url, bvid):
+            return {"not": "segments"}
+
+        def polite_sleep(self):
+            pass
+
+    monkeypatch.setattr(mcp_server, "load_credentials", lambda: True)
+    monkeypatch.setattr(mcp_server, "get_client", Client)
+
+    with pytest.raises(Exception, match="subtitle_parse_error"):
+        asyncio.run(mcp_server.mcp.call_tool(
+            "extract_subtitles",
+            {"url": "https://www.bilibili.com/video/BV11gYd6UEPv/",
+             "formats": ["json"], "output_dir": str(tmp_path)},
+        ))
+
+
 def test_export_uses_a_new_name_instead_of_overwriting(tmp_path):
     first = mcp_server._write_export(tmp_path, "meeting", "txt", "first", "utf-8")
     second = mcp_server._write_export(tmp_path, "meeting", "txt", "second", "utf-8")
