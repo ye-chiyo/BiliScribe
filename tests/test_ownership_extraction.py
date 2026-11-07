@@ -51,7 +51,7 @@ def protobuf_tracks(tracks):
 @contextmanager
 def extraction_client(tmp_path, *, legacy=(), modern=b"\x0a\x00", modern_status=200,
                       legacy_code=0, legacy_status=200, legacy_raw=None,
-                      body=None, body_status=200, info=None):
+                      body=None, body_status=200, body_error=None, info=None):
     requests = []
 
     def respond(request):
@@ -78,6 +78,8 @@ def extraction_client(tmp_path, *, legacy=(), modern=b"\x0a\x00", modern_status=
                 "message": "mock API failure",
                 "data": {"subtitle": {"subtitles": list(legacy(request) if callable(legacy) else legacy)}}})
         if request.url.host == "aisubtitle.hdslb.com":
+            if body_error is not None:
+                raise body_error
             return httpx.Response(body_status(request) if callable(body_status) else body_status, json={"body": body(request) if callable(body) else body or []})
         raise AssertionError(f"Unexpected external request: {request.url.host}{path}")
 
@@ -165,7 +167,7 @@ def test_missing_segment_fields_remain_valid_for_export(tmp_path):
 
 @pytest.mark.parametrize("settings, reason", [
     ({"modern": b"\x0a\x80"}, "subtitle_parse_error"),
-    ({"modern_status": 503}, "network_error"),
+    ({"modern_status": 503}, "upstream_api_error"),
     ({"modern_status": 401}, "auth_required"),
     ({"modern_status": 429}, "rate_limited"),
     ({"legacy_code": -101}, "auth_required"),
@@ -207,7 +209,7 @@ def test_body_network_failure_is_not_reported_as_empty_subtitle(tmp_path):
     with extraction_client(tmp_path, modern=protobuf_tracks([track]), body_status=503) as (client, _):
         with pytest.raises(BiliError) as raised:
             extract(client, tmp_path, asr_engine=object(), audio_source=object())
-    assert raised.value.reason == "network_error"
+    assert raised.value.reason == "upstream_api_error"
     assert not list((tmp_path / "exports").glob("*"))
 
 
@@ -467,13 +469,31 @@ def test_modern_conflict_survives_legacy_http_failure(tmp_path):
     assert all(request.url.host != 'aisubtitle.hdslb.com' for request in requests)
 
 
-@pytest.mark.parametrize('status, reason', [(401, 'auth_required'), (429, 'rate_limited')])
+@pytest.mark.parametrize('status, reason', [
+    (401, 'auth_required'),
+    (429, 'rate_limited'),
+    (500, 'upstream_api_error'),
+    (503, 'upstream_api_error'),
+])
 def test_body_http_failure_retains_specific_reason(tmp_path, status, reason):
     track = {'lan': 'ai-zh', 'subtitle_url': encoded_track_url()}
     with extraction_client(tmp_path, modern=protobuf_tracks([track]), body_status=status) as (client, _):
         with pytest.raises(BiliError) as raised:
             extract(client, tmp_path)
     assert raised.value.reason == reason
+    assert not list((tmp_path / 'exports').glob('*'))
+
+
+def test_body_transport_failure_remains_network_error(tmp_path):
+    track = {'lan': 'ai-zh', 'subtitle_url': encoded_track_url()}
+    with extraction_client(
+            tmp_path,
+            modern=protobuf_tracks([track]),
+            body_error=httpx.ConnectError('mock connection failure'),
+    ) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path)
+    assert raised.value.reason == 'network_error'
     assert not list((tmp_path / 'exports').glob('*'))
 
 

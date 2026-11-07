@@ -585,6 +585,10 @@ async function primeSession(cookies, bvid) {
   }
 }
 
+function invalidSubtitleBody() {
+  throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+}
+
 function validateSubtitleBody(body) {
   const isPlainObject = value => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -592,18 +596,18 @@ function validateSubtitleBody(body) {
     return prototype === Object.prototype || prototype === null;
   };
   if (!Array.isArray(body) || !body.every(isPlainObject))
-    throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+    invalidSubtitleBody();
   const isTime = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
   for (const segment of body) {
     if (Object.hasOwn(segment, 'from') && !isTime(segment.from))
-      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+      invalidSubtitleBody();
     if (Object.hasOwn(segment, 'to') && !isTime(segment.to))
-      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+      invalidSubtitleBody();
     if (Object.hasOwn(segment, 'content') && typeof segment.content !== 'string')
-      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+      invalidSubtitleBody();
     if (Object.hasOwn(segment, 'from') && Object.hasOwn(segment, 'to') &&
         segment.to < segment.from)
-      throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+      invalidSubtitleBody();
   }
   return body;
 }

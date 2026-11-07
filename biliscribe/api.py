@@ -249,6 +249,7 @@ def _request_failure_reason(exc: Exception) -> str:
             return "auth_required"
         if exc.response.status_code == 429:
             return "rate_limited"
+        return "upstream_api_error"
     return "network_error" if isinstance(exc, httpx.HTTPError) else "subtitle_parse_error"
 
 
