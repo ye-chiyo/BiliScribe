@@ -4,15 +4,55 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done（2026-11-07）
 
 **Spec:** [../spec.md](../spec.md)
 
 关联问题：F02、F03、MCP subtitle repeat-overwrite；矩阵 S07、X03、Q03。
 
-- [ ] 同页两个不同资源都为 `ai-zh` 时，生成了不同且稳定的文件身份，结果中的每个引用分别对应正确正文。
-- [ ] 第一轨成功、第二轨抛出网络/解析/归属错误时，返回结果包含第一轨已写入文件与正文，整体为 partial 而不是 files=[]。
-- [ ] 失败轨道保留稳定 reason，日志/结果不覆盖已有成功产物。
-- [ ] 普通字幕、ASR 与 MCP 导出通过统一或行为一致的安全 writer，不静默替换同名文件。
-- [ ] 回归只 mock B 站/yt-dlp/ASR 边界，使用临时输出目录；验证原文件内容不被替换。
-- [ ] 不改变字幕归属校验顺序，不修改云 ASR 能力。
+- [x] 同页两个不同资源都为 `ai-zh` 时，生成了不同且稳定的文件身份，结果中的每个引用分别对应正确正文。
+- [x] 第一轨成功、第二轨抛出网络/解析/归属错误时，返回结果包含第一轨已写入文件与正文，整体为 partial 而不是 files=[]。
+- [x] 失败轨道保留稳定 reason，日志/结果不覆盖已有成功产物。
+- [x] 普通字幕、ASR 与 MCP 导出通过统一或行为一致的安全 writer，不静默替换同名文件。
+- [x] 回归只 mock B 站/yt-dlp/ASR 边界，使用临时输出目录；验证原文件内容不被替换。
+- [x] 不改变字幕归属校验顺序，不修改云 ASR 能力。
+
+## Evidence
+
+实现边界：
+
+- `extract_one` 返回 `track_results`（成功正文与各自文件引用）和 `track_errors`（稳定 page/lan/reason/message）。
+- 同页同语言多资源以稳定资源 ID 的短哈希消歧；所有本地字幕、ASR 与 MCP 写文件均使用 `biliscribe.exports.write_export` 的排他创建。
+- 轨道请求失败不会提前丢弃其他轨道：先失败后成功、先前成功后续失败、跨分 P 后续发现失败均保留可用产物并归并为 `partial`；没有任何成功产物时仍抛出原始 `BiliError`。
+- 归属校验仍发生在正文获取、缓存和导出前；本次未修改云端 Worker、云 ASR 或本地 ASR capability 边界。
+
+新增公开行为回归：
+
+- `test_extract_preserves_distinct_same_language_track_exports`
+- `test_extract_keeps_successful_track_when_later_track_fails`
+- `test_extract_continues_after_track_failure_when_later_track_succeeds`
+- `test_extract_keeps_previous_page_when_later_track_discovery_fails`
+- `test_repeated_subtitle_export_does_not_replace_existing_file`
+- `test_repeated_asr_export_does_not_replace_existing_file`
+- `test_export_uses_a_new_name_instead_of_overwriting`（共享 writer 契约）
+
+验证命令与结果（Python 3.13.13，所有外部 B 站、音频和 ASR 边界均 mock）：
+
+```text
+.venv\Scripts\python.exe -m pytest tests/test_core.py tests/test_mcp.py -q
+38 passed
+
+.venv\Scripts\python.exe -m pytest
+103 passed
+
+.venv\Scripts\python.exe -m unittest tests.test_offline_maintenance
+5 passed
+
+.venv\Scripts\python.exe -m compileall -q biliscribe
+PASS
+
+git diff --check
+PASS
+```
+
+未覆盖：真实 B 站同语言多轨样本、真实长任务文件锁/并发写竞争、真实云端部署。该票不改变这些环境的行为声明。

@@ -17,6 +17,7 @@ from . import subtitles as subs_mod
 from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
+from .exports import write_export
 from .service import extract_one
 
 MAX_AUDIO_MB = int(os.environ.get("BILISCRIBE_ASR_MAX_AUDIO_MB", "512"))
@@ -124,16 +125,9 @@ def _write_export(output_dir: Path, source_stem: str, fmt: str,
                   content: str, encoding: str) -> Path:
     """Create an export without replacing a previous transcription."""
     safe_stem = subs_mod.safe_filename(source_stem)
-    index = 1
-    while True:
-        suffix = "" if index == 1 else f" ({index})"
-        target = output_dir / f"{safe_stem}.asr{suffix}.{fmt}"
-        try:
-            with target.open("x", encoding=encoding, newline="") as stream:
-                stream.write(content)
-            return target
-        except FileExistsError:
-            index += 1
+    return write_export(
+        output_dir / f"{safe_stem}.asr.{fmt}", content, encoding,
+    )
 
 
 @mcp.tool()
