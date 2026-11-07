@@ -2,6 +2,7 @@
 """Optional Bilibili audio download and temporary WAV preparation."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -69,7 +70,10 @@ class BilibiliAudioSource:
                         f"https://www.bilibili.com/video/{bvid}/?p={int(page['page'])}",
                         download=True,
                     )
-                self._validate_download_info(download_info, bvid=bvid, page=page)
+                self._validate_download_info(
+                    download_info, bvid=bvid, page=page,
+                    max_duration_seconds=self.max_duration_seconds,
+                )
             except ValueError:
                 raise
             except Exception as exc:
@@ -82,6 +86,14 @@ class BilibiliAudioSource:
             source = audio_files[0]
             if source.stat().st_size > self.max_audio_bytes:
                 raise ValueError(f"下载音频超过大小限制 {self.max_audio_bytes // (1024 * 1024)} MB")
+            reported_duration = float(download_info.get("duration") or 0)
+            probed_duration = self._probe_duration(source)
+            if probed_duration is not None:
+                self._enforce_duration_limit(
+                    probed_duration, self.max_duration_seconds,
+                )
+            if reported_duration <= 0 and probed_duration is None:
+                raise RuntimeError("无法确认下载音频实际时长，拒绝转码")
             wav = work_dir / "audio-16k-mono.wav"
             if progress_callback:
                 progress_callback(None, f"P{int(page['page'])} 音频下载完成，正在转换格式")
@@ -92,7 +104,8 @@ class BilibiliAudioSource:
 
     @staticmethod
     def _validate_download_info(info: Mapping | None, *, bvid: str,
-                                page: Mapping) -> None:
+                                page: Mapping,
+                                max_duration_seconds: int) -> None:
         """Reject an audio result that yt-dlp resolved to another video/P."""
         if not isinstance(info, Mapping):
             raise RuntimeError("B 站音频下载未返回视频归属信息")
@@ -118,6 +131,9 @@ class BilibiliAudioSource:
                 raise RuntimeError(
                     f"音频 URL 分P校验失败: 目标 P{expected_page}, 实际 P{int(values[0])}")
         resolved_duration = float(info.get("duration") or 0)
+        BilibiliAudioSource._enforce_duration_limit(
+            resolved_duration, max_duration_seconds,
+        )
         expected_duration = float(page.get("duration") or 0)
         if resolved_duration and expected_duration:
             tolerance = max(8.0, expected_duration * 0.03)
@@ -125,6 +141,32 @@ class BilibiliAudioSource:
                 raise RuntimeError(
                     f"音频时长校验失败: 目标约 {expected_duration:.1f}s, "
                     f"实际 {resolved_duration:.1f}s")
+
+    @staticmethod
+    def _enforce_duration_limit(duration: float, maximum: int) -> None:
+        if duration > maximum:
+            raise ValueError(
+                f"音频时长超过限制 {maximum} 秒"
+                f"（检测值 {duration:.1f} 秒）"
+            )
+
+    @staticmethod
+    def _probe_duration(path: Path) -> float | None:
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            return None
+        try:
+            result = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries",
+                 "format=duration", "-of", "json", str(path)],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+            payload = json.loads(result.stdout or "")
+            duration = float(payload["format"]["duration"])
+        except (AttributeError, KeyError, OSError, TypeError, ValueError,
+                subprocess.SubprocessError, json.JSONDecodeError):
+            return None
+        return duration if duration > 0 else None
 
     @staticmethod
     def _default_ydl_factory(options):
