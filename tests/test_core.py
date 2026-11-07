@@ -164,6 +164,277 @@ def test_extract_writes_selected_language():
         assert "你好" in srt.read_text(encoding="utf-8-sig")
 
 
+def test_extract_preserves_distinct_same_language_track_exports(tmp_path):
+    bodies = {
+        "https://example.com/track-a": [
+            {"from": 1, "to": 2, "content": "轨道甲"},
+        ],
+        "https://example.com/track-b": [
+            {"from": 3, "to": 4, "content": "轨道乙"},
+        ],
+    }
+
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return [
+                {"lan": "ai-zh", "lan_doc": "中文 A",
+                 "subtitle_url": "https://example.com/track-a"},
+                {"lan": "ai-zh", "lan_doc": "中文 B",
+                 "subtitle_url": "https://example.com/track-b"},
+            ]
+
+        def fetch_subtitle(self, url, bvid):
+            return bodies[url]
+
+        def polite_sleep(self):
+            pass
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+
+    assert result["status"] == "ok"
+    assert result["tracks"] == 2
+    assert len(result["files"]) == 2
+    assert len(set(result["files"])) == 2
+    tracks = result["track_results"]
+    assert [track["body"][0]["content"] for track in tracks] == [
+        "轨道甲", "轨道乙",
+    ]
+    for track in tracks:
+        assert [Path(path).read_text(encoding="utf-8")
+                for path in track["files"]] == [track["body"][0]["content"]]
+    assert set(result["files"]) == {
+        path for track in tracks for path in track["files"]
+    }
+    stable_result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path / "stable", lambda message: None,
+    )
+    assert {Path(path).name for path in stable_result["files"]} == {
+        Path(path).name for path in result["files"]
+    }
+
+
+def test_extract_keeps_successful_track_when_later_track_fails(tmp_path):
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return [
+                {"lan": "ai-zh", "lan_doc": "成功轨道",
+                 "subtitle_url": "https://example.com/success"},
+                {"lan": "ai-zh", "lan_doc": "失败轨道",
+                 "subtitle_url": "https://example.com/failure"},
+            ]
+
+        def fetch_subtitle(self, url, bvid):
+            if url.endswith("/failure"):
+                raise BiliError(
+                    -1, "字幕正文解析失败", reason="subtitle_parse_error",
+                )
+            return [{"from": 1, "to": 2, "content": "已成功正文"}]
+
+        def polite_sleep(self):
+            pass
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+
+    assert result["status"] == "partial"
+    assert result["tracks"] == 1
+    assert len(result["files"]) == 1
+    assert Path(result["files"][0]).read_text(encoding="utf-8") == "已成功正文"
+    assert [track["body"][0]["content"]
+            for track in result["track_results"]] == ["已成功正文"]
+    assert result["track_errors"] == [{
+        "status": "error",
+        "page": 1,
+        "lan": "ai-zh",
+        "reason": "subtitle_parse_error",
+        "message": "[-1] 字幕正文解析失败",
+        "files": [],
+    }]
+
+
+def test_extract_continues_after_track_failure_when_later_track_succeeds(
+        tmp_path):
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return [
+                {"lan": "ai-zh", "lan_doc": "失败轨道",
+                 "subtitle_url": "https://example.com/failure"},
+                {"lan": "ai-zh", "lan_doc": "成功轨道",
+                 "subtitle_url": "https://example.com/success"},
+            ]
+
+        def fetch_subtitle(self, url, bvid):
+            if url.endswith("/failure"):
+                raise BiliError(
+                    -1, "字幕归属无法确认", reason="ownership_unverified",
+                )
+            return [{"from": 1, "to": 2, "content": "后续成功正文"}]
+
+        def polite_sleep(self):
+            pass
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+
+    assert result["status"] == "partial"
+    assert len(result["files"]) == 1
+    assert Path(result["files"][0]).read_text(encoding="utf-8") == "后续成功正文"
+    assert result["track_errors"][0]["reason"] == "ownership_unverified"
+    assert result["track_results"][0]["body"][0]["content"] == "后续成功正文"
+
+
+def test_extract_keeps_previous_page_when_later_track_discovery_fails(tmp_path):
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "第一段"},
+                        {"page": 2, "cid": 102, "part": "第二段"}]}
+
+        def get_subtitle_list(self, bvid, aid, cid, **kwargs):
+            if cid == 102:
+                raise BiliError(-1, "字幕接口断网", reason="network_error")
+            return [{"lan": "ai-zh", "lan_doc": "中文",
+                     "subtitle_url": "https://example.com/page-one"}]
+
+        def fetch_subtitle(self, url, bvid):
+            return [{"from": 1, "to": 2, "content": "第一段正文"}]
+
+        def polite_sleep(self):
+            pass
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+
+    assert result["status"] == "partial"
+    assert len(result["files"]) == 1
+    assert Path(result["files"][0]).read_text(encoding="utf-8") == "第一段正文"
+    assert result["track_results"][0]["page"] == 1
+    assert result["track_errors"][0]["page"] == 2
+    assert result["track_errors"][0]["reason"] == "network_error"
+
+
+def test_repeated_subtitle_export_does_not_replace_existing_file(tmp_path):
+    class Client:
+        def __init__(self):
+            self.fetches = 0
+
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return [{"lan": "ai-zh", "lan_doc": "中文",
+                     "subtitle_url": "https://example.com/track"}]
+
+        def fetch_subtitle(self, url, bvid):
+            self.fetches += 1
+            return [{"from": 1, "to": 2, "content": f"第{self.fetches}次"}]
+
+        def polite_sleep(self):
+            pass
+
+    client = Client()
+    args = (
+        client, "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+    first = extract_one(*args)
+    second = extract_one(*args)
+
+    first_path = Path(first["files"][0])
+    second_path = Path(second["files"][0])
+    assert first_path != second_path
+    assert first_path.read_text(encoding="utf-8") == "第1次"
+    assert second_path.read_text(encoding="utf-8") == "第2次"
+
+
+def test_repeated_asr_export_does_not_replace_existing_file(tmp_path):
+    class Engine:
+        model_id = "mock-model"
+        device = "cpu"
+
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, *args, **kwargs):
+            self.calls += 1
+            return [Segment(1, 2, f"转写{self.calls}")]
+
+    class Source:
+        @contextmanager
+        def open_audio(self, **kwargs):
+            yield tmp_path / "mock.wav"
+
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return []
+
+    engine = Engine()
+    args = (
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+    kwargs = {"asr_engine": engine, "audio_source": Source()}
+    first = extract_one(*args, **kwargs)
+    second = extract_one(*args, **kwargs)
+
+    first_path = Path(first["files"][0])
+    second_path = Path(second["files"][0])
+    assert first_path != second_path
+    assert first_path.read_text(encoding="utf-8") == "转写1"
+    assert second_path.read_text(encoding="utf-8") == "转写2"
+
+
 def test_extract_reports_empty_body_separately():
     import tempfile
 

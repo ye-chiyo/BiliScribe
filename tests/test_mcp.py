@@ -32,7 +32,7 @@ def test_export_uses_a_new_name_instead_of_overwriting(tmp_path):
     second = mcp_server._write_export(tmp_path, "meeting", "txt", "second", "utf-8")
 
     assert first.name == "meeting.asr.txt"
-    assert second.name == "meeting.asr (2).txt"
+    assert second.name == "meeting.asr.2.txt"
     assert first.read_text(encoding="utf-8") == "first"
     assert second.read_text(encoding="utf-8") == "second"
 
