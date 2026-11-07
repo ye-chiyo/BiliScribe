@@ -1,0 +1,34 @@
+{
+  "matrix_planned": 48,
+  "matrix_result_rows": 48,
+  "missing_ids": [],
+  "extra_ids": [],
+  "duplicate_result_ids": 0,
+  "broken_document_links": [],
+  "product_files_hashed": 37,
+  "product_files_changed_since_hash_baseline": [],
+  "history_tickets": {
+    "01-cli-history.md": "ready-for-agent — 用户已确认拆分与测试边界；本轮不实现。",
+    "02-offline-reexport.md": "ready-for-agent — 用户已确认拆分与测试边界；本轮不实现。",
+    "03-web-history.md": "ready-for-agent — 用户已确认拆分与测试边界；本轮不实现。",
+    "04-mcp-history.md": "ready-for-agent — 用户已确认拆分与测试边界；本轮不实现。",
+    "05-cross-entry-integrity.md": "ready-for-agent — 用户已确认拆分与测试边界；本轮不实现。"
+  },
+  "dependency_graph": {
+    "01": [],
+    "02": [
+      "01"
+    ],
+    "03": [
+      "02"
+    ],
+    "04": [
+      "02"
+    ],
+    "05": [
+      "03",
+      "04"
+    ]
+  },
+  "scope": "Documentation QA and product hash integrity only; not another product test run"
+}

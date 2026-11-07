@@ -1,0 +1,30 @@
+{
+  "fixture": "synthetic-mocked-mcp",
+  "invalidFormat": {
+    "bodyFetches": 1,
+    "status": "no_subtitle",
+    "reason": "subtitle_absent",
+    "fileCount": 0
+  },
+  "repeatExport": {
+    "callerSelectedOutputCreated": true,
+    "sameOutputPath": true,
+    "firstContentReplaced": true
+  },
+  "asrProvenance": {
+    "topLevelKeys": [
+      "audio_path",
+      "device",
+      "duration_seconds",
+      "model_id",
+      "output_path",
+      "segments",
+      "source"
+    ],
+    "segmentKeys": [
+      "content",
+      "from",
+      "to"
+    ]
+  }
+}

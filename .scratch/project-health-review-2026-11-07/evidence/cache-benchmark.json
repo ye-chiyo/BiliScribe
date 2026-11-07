@@ -1,0 +1,219 @@
+{
+  "scope": "10 videos, 3 languages, mocked network and sleeps; filesystem cache cost, not live Bilibili speed",
+  "groups": [
+    {
+      "cache_hit": false,
+      "pages_per_video": 1,
+      "runs": [
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 80.87,
+          "request_count": 40,
+          "requests": {
+            "list": 10,
+            "body": 30
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 77.49,
+          "request_count": 40,
+          "requests": {
+            "list": 10,
+            "body": 30
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 73.94,
+          "request_count": 40,
+          "requests": {
+            "list": 10,
+            "body": 30
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        }
+      ],
+      "median_elapsed_ms": 77.49
+    },
+    {
+      "cache_hit": false,
+      "pages_per_video": 5,
+      "runs": [
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 427.2,
+          "request_count": 200,
+          "requests": {
+            "list": 50,
+            "body": 150
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 416.8,
+          "request_count": 200,
+          "requests": {
+            "list": 50,
+            "body": 150
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": false,
+          "elapsed_ms": 452.05,
+          "request_count": 200,
+          "requests": {
+            "list": 50,
+            "body": 150
+          },
+          "retries": 0,
+          "cache_hit_rate": 0.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        }
+      ],
+      "median_elapsed_ms": 427.2
+    },
+    {
+      "cache_hit": true,
+      "pages_per_video": 1,
+      "runs": [
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 102.64,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 96.46,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 1,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 95.93,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        }
+      ],
+      "median_elapsed_ms": 96.46
+    },
+    {
+      "cache_hit": true,
+      "pages_per_video": 5,
+      "runs": [
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 501.66,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 526.67,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        },
+        {
+          "videos": 10,
+          "pages_per_video": 5,
+          "languages_per_page": 3,
+          "cache_hit": true,
+          "elapsed_ms": 503.43,
+          "request_count": 0,
+          "requests": {},
+          "retries": 0,
+          "cache_hit_rate": 1.0,
+          "concurrency": 1,
+          "queue": 0,
+          "errors": 0
+        }
+      ],
+      "median_elapsed_ms": 503.43
+    }
+  ]
+}

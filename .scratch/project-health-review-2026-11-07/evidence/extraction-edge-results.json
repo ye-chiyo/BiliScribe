@@ -1,0 +1,53 @@
+{
+  "same_language_tracks": {
+    "tracks": 2,
+    "file_references": 2,
+    "unique_paths": 1,
+    "contents": [
+      "TRACK-B",
+      "TRACK-B"
+    ]
+  },
+  "hidden_partial_files": {
+    "job_status": "done",
+    "result_status": "error",
+    "reported_files": [],
+    "actual_files": [
+      "audit fixture_BV11gYd6UEPv.ai-zh.txt"
+    ]
+  },
+  "malformed_body_export": {
+    "status": "ok",
+    "body_type": "dict"
+  },
+  "malformed_body_cache": {
+    "first_type": "dict",
+    "second_type": "dict"
+  },
+  "force_empty": {
+    "status": "no_subtitle",
+    "reason": "subtitle_absent",
+    "subtitle_absent_pages": [
+      1
+    ]
+  },
+  "duration_limit": {
+    "limit": 7200,
+    "download_duration": 7300,
+    "accepted": true
+  },
+  "export_provenance": {
+    "srt": [],
+    "vtt": [],
+    "txt": [],
+    "json": [
+      "machine transcription",
+      "paraformer-zh",
+      "cuda",
+      "paraformer_sentence_info"
+    ],
+    "md": [
+      "machine transcription"
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 # BV1aDn968E2A 无前缀 AI 字幕被归属校验误拒
 
-Labels: `ready-for-agent`  
-类型：修复规范，待实现  
+Labels: `ready-for-agent`
+类型：修复规范，待实现
 日期：2026-10-27（Asia/Shanghai）
 
 ## 问题与证据

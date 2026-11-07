@@ -1,0 +1,7 @@
+{
+  "date": "2026-11-07",
+  "method": "Sites get_site using repository hosting.json project_id",
+  "project_id": "appgprj_6abc920052d48191b6cc26d3ffc0e066",
+  "result": "Sites project not found",
+  "limitations": "Cannot resolve current deployed version or access audience in selected connection. Does not prove deletion. No mutation, environment-secret access, or live Bilibili request."
+}

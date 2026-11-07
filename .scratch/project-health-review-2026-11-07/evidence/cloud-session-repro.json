@@ -1,0 +1,17 @@
+{
+  "fixture": "synthetic-mocked-worker",
+  "claim": "cache-scope authorization bypass possibility under two sessions sharing one Worker isolate",
+  "deployedLeakClaimed": false,
+  "control": {
+    "deniedUser": "user2",
+    "status": "error",
+    "deniedBodyAttempts": 6
+  },
+  "afterCache": {
+    "firstUserStatus": "ok",
+    "firstBodyFetches": 1,
+    "secondUserStatus": "ok",
+    "secondBodyFetches": 0,
+    "secondReceivedFirstUserRestrictedBody": true
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "source": "Windows local TTS",
+  "samples": [
+    {
+      "text": "请先检查字幕属于哪个视频，再选择需要的语言，最后导出文本文件。",
+      "id": "clear"
+    },
+    {
+      "text": "本地语音识别需要加载模型，缓存命中可以减少网络请求，临时音频应在任务结束后清理。",
+      "id": "terms"
+    },
+    {
+      "text": "今天下午三点十五分开始测试，一共处理十条记录，第二个任务耗时二十五秒。",
+      "id": "numbers"
+    }
+  ],
+  "voice": "Microsoft Huihui Desktop"
+}

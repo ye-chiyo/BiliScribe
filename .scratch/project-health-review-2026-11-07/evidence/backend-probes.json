@@ -1,0 +1,152 @@
+{
+  "valid_format": {
+    "submit_status": 200,
+    "job": {
+      "id": "4788bb31bf82",
+      "status": "done",
+      "logs": [
+        "[22:34:54] 登录账号: AUDIT-MOCK | 共 1 个链接",
+        "[22:34:54] (1/1) 处理: https://www.bilibili.com/video/BV11gYd6UEPv/",
+        "[22:34:54] 视频《audit fixture》UP主:mock | 共 1 P, 本次处理 1 P",
+        "[22:34:54]   P1 [ai-zh] 1 条 -> txt",
+        "[22:34:54]   -> 已导出 1 个文件",
+        "[22:34:54] 全部完成, 文件保存在: C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out"
+      ],
+      "results": [
+        {
+          "url": "https://www.bilibili.com/video/BV11gYd6UEPv/",
+          "bvid": "BV11gYd6UEPv",
+          "title": "audit fixture",
+          "owner": "mock",
+          "pic": "",
+          "duration": 0,
+          "pages_total": 1,
+          "pages_done": 1,
+          "tracks": 1,
+          "files": [
+            "C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out\\audit fixture_BV11gYd6UEPv.ai-zh.txt"
+          ],
+          "no_subtitle_pages": [],
+          "subtitle_absent_pages": [],
+          "subtitle_mismatch_pages": [],
+          "empty_body_pages": [],
+          "asr_errors": [],
+          "sources": [
+            "ai_subtitle"
+          ],
+          "status": "ok"
+        }
+      ],
+      "percent": 100,
+      "out_dir": "C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out",
+      "stage": "done",
+      "stage_label": "全部完成",
+      "progress_mode": "complete",
+      "created_at": 1794062094.9657414,
+      "started_at": 1794062094.9659548,
+      "updated_at": 1794062094.9682662,
+      "finished_at": 1794062094.9682634,
+      "elapsed_seconds": 0
+    }
+  },
+  "invalid_format": {
+    "submit_status": 200,
+    "job": {
+      "id": "63776d0699a7",
+      "status": "done",
+      "logs": [
+        "[22:34:54] 登录账号: AUDIT-MOCK | 共 1 个链接",
+        "[22:34:54] (1/1) 处理: https://www.bilibili.com/video/BV11gYd6UEPv/",
+        "[22:34:54] 视频《audit fixture》UP主:mock | 共 1 P, 本次处理 1 P",
+        "[22:34:54]   P1 [ai-zh] 1 条 -> ",
+        "[22:34:54]   -> 该视频没有可用字幕",
+        "[22:34:54] 全部完成, 文件保存在: C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out"
+      ],
+      "results": [
+        {
+          "url": "https://www.bilibili.com/video/BV11gYd6UEPv/",
+          "bvid": "BV11gYd6UEPv",
+          "title": "audit fixture",
+          "owner": "mock",
+          "pic": "",
+          "duration": 0,
+          "pages_total": 1,
+          "pages_done": 1,
+          "tracks": 1,
+          "files": [],
+          "no_subtitle_pages": [],
+          "subtitle_absent_pages": [],
+          "subtitle_mismatch_pages": [],
+          "empty_body_pages": [],
+          "asr_errors": [],
+          "sources": [
+            "ai_subtitle"
+          ],
+          "status": "no_subtitle",
+          "reason": "subtitle_absent",
+          "message": "字幕接口未返回 CC/AI 字幕轨。"
+        }
+      ],
+      "percent": 100,
+      "out_dir": "C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out",
+      "stage": "done",
+      "stage_label": "全部完成",
+      "progress_mode": "complete",
+      "created_at": 1794062094.981221,
+      "started_at": 1794062094.9812543,
+      "updated_at": 1794062094.9820402,
+      "finished_at": 1794062094.9820375,
+      "elapsed_seconds": 0
+    }
+  },
+  "custom_output_download": {
+    "export_status": "ok",
+    "file_exists": true,
+    "http_status": 403,
+    "body": "{\"error\":\"forbidden\"}"
+  },
+  "unknown_job": {
+    "error": "not_found"
+  },
+  "partial_job": {
+    "id": "e514a5f326ed",
+    "urls": [
+      "https://www.bilibili.com/video/BV11gYd6UEPv/"
+    ],
+    "status": "done",
+    "logs": [
+      "[22:34:54] 登录账号: AUDIT-MOCK | 共 1 个链接",
+      "[22:34:54] (1/1) 处理: https://www.bilibili.com/video/BV11gYd6UEPv/",
+      "[22:34:54]   -> 已导出 1 个文件",
+      "[22:34:54] 全部完成, 文件保存在: C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out"
+    ],
+    "results": [
+      {
+        "status": "partial",
+        "files": [
+          "one.txt"
+        ],
+        "asr_errors": [
+          "P2: failed"
+        ],
+        "tracks": 1
+      }
+    ],
+    "percent": 100,
+    "created_at": 1794062094.9888036,
+    "updated_at": 1794062094.988869,
+    "started_at": 1794062094.9888158,
+    "finished_at": 1794062094.9888668,
+    "stage": "done",
+    "stage_label": "全部完成",
+    "progress_mode": "complete",
+    "out_dir": "C:\\Users\\614\\AppData\\Local\\Temp\\biliscribe-health-iqo7k1iu\\out",
+    "elapsed_seconds": 0
+  },
+  "cloud_build": {
+    "build_exit": 0,
+    "syntax_exit": 0,
+    "stderr": "",
+    "bytes": 134528
+  }
+}

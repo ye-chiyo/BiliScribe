@@ -1,0 +1,124 @@
+{
+  "server": {
+    "name": "BiliScribe",
+    "title": null,
+    "version": "1.30.0",
+    "websiteUrl": null,
+    "icons": null
+  },
+  "tools": [
+    {
+      "name": "get_capabilities",
+      "input_schema": {
+        "properties": {},
+        "title": "get_capabilitiesArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "extract_subtitles",
+      "input_schema": {
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "formats": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Formats"
+          },
+          "pages": {
+            "default": "all",
+            "title": "Pages",
+            "type": "string"
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Languages"
+          },
+          "output_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output Dir"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "extract_subtitlesArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "transcribe_local_audio",
+      "input_schema": {
+        "properties": {
+          "audio_path": {
+            "title": "Audio Path",
+            "type": "string"
+          },
+          "output_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output Format"
+          }
+        },
+        "required": [
+          "audio_path"
+        ],
+        "title": "transcribe_local_audioArguments",
+        "type": "object"
+      }
+    }
+  ],
+  "disabled_asr_call": {
+    "meta": null,
+    "content": [
+      {
+        "type": "text",
+        "text": "Error executing tool transcribe_local_audio: 本地 ASR 未启用；设置 BILISCRIBE_ASR_ENABLED=true 后重启 MCP",
+        "annotations": null,
+        "meta": null
+      }
+    ],
+    "structuredContent": null,
+    "isError": true
+  },
+  "scope": "Actual stdio handshake/list/tools; disabled ASR call only. No credential-dependent tools called."
+}
