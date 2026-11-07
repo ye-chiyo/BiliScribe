@@ -43,8 +43,14 @@ def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
     return engine.transcribe(audio_path, language="zh")
 
 
-def _write_asr_export(path: Path, content: str, encoding: str) -> Path:
-    return write_export(path, content, encoding)
+def _validated_subtitle_body(body) -> list:
+    try:
+        return subs_mod.validate_subtitle_body(body)
+    except ValueError:
+        raise BiliError(
+            -1, "字幕正文格式无效，请稍后重试。",
+            reason="subtitle_parse_error",
+        ) from None
 
 
 def parse_pages_spec(spec: str, total: int) -> list[int]:
@@ -236,7 +242,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                                     if multi else f"{title_part}_{bvid}.asr")
                             fpath = video_dir / f"{stem}.{fmt}"
                             enc = "utf-8-sig" if fmt == "srt" else "utf-8"
-                            fpath = _write_asr_export(
+                            fpath = write_export(
                                 fpath, subs_mod.render(fmt, body, meta), enc)
                             result["files"].append(str(fpath))
                         result["tracks"] += 1
@@ -286,13 +292,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                         raise
                     signature_failure = exc
                     body = []
-                try:
-                    subs_mod.validate_subtitle_body(body)
-                except ValueError:
-                    raise BiliError(
-                        -1, "字幕正文格式无效，请稍后重试。",
-                        reason="subtitle_parse_error",
-                    ) from None
+                body = _validated_subtitle_body(body)
                 if not body and refreshed_tracks is None:
                     invalidate = getattr(client, "invalidate_subtitle_cache", None)
                     if not callable(invalidate):
@@ -308,13 +308,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                                         if candidate.get("lan") == t.get("lan")]
                     for candidate in refreshed_tracks:
                         body = fetch_track(candidate)
-                        try:
-                            subs_mod.validate_subtitle_body(body)
-                        except ValueError:
-                            raise BiliError(
-                                -1, "字幕正文格式无效，请稍后重试。",
-                                reason="subtitle_parse_error",
-                            ) from None
+                        body = _validated_subtitle_body(body)
                         if body:
                             t = candidate
                             break

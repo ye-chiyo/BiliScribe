@@ -102,7 +102,7 @@ The output directory defaults to the project's `output` folder. It can be
 changed with `BILISCRIBE_MCP_OUTPUT_DIR`. Model cache paths remain separate from
 temporary audio, which is removed when each transcription call finishes.
 Exports never replace an existing file. Repeated runs use names such as
-`recording.asr (2).srt` and `recording.asr (3).srt`.
+`recording.asr.2.srt` and `recording.asr.3.srt`.
 
 `get_capabilities` reports `credentials_present`, which only means a local
 credential file exists. It reports `login_status: "not_checked"` because the

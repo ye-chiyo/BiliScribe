@@ -19,8 +19,8 @@
 
 ## Evidence
 
-- 格式：共享 `normalize_formats` 接受大小写规范化后的 `srt`、`vtt`、`txt`、`json`、`md`，拒绝空、未知和混合集合；`InvalidFormatError.reason` 固定为 `invalid_format`。FastAPI 返回 400，CLI 返回 2，JobManager 在 ASR 创建前拒绝，MCP 在凭证或音频读取前拒绝。
-- 正文：下载响应和正文缓存均在采用前校验非空壳的片段对象数组；编排层再次校验外部边界返回值。非法形状映射为 `subtitle_parse_error`，不会进入缓存或成功导出，旧污染缓存会被删除并重新获取。
+- 格式：本地 Web/CLI/MCP 与云端 `/api/extract` 共享相同规则，接受大小写和首尾空白规范化后的 `srt`、`vtt`、`txt`、`json`、`md` 并去重，拒绝空、未知和混合集合。本地 reason 固定为 `invalid_format`；云端返回 HTTP 400 `{ error: "invalid_format", message: ... }`，且不发起 B 站请求。FastAPI 返回 400，CLI 返回 2，JobManager 在 ASR 创建前拒绝，MCP 在凭证或音频读取前拒绝。
+- 正文：本地与云端均只接受“片段纯对象数组”，空数组继续有效；对象、字符串和混合数组映射为 `subtitle_parse_error`。下载响应、正文缓存和编排边界均在采用前校验；非法正文不会进入缓存或成为成功导出，旧污染缓存会被删除并重新获取。
 - 回归：空数组继续走 `subtitle_body_empty`，片段缺字段仍可渲染，字幕归属校验在正文读取前执行。
 - TDD 红灯记录：格式分派、正文形状/污染缓存、MCP 正文 reason 各切片均在实现前失败；对应最小实现后逐项转绿。
 - 定向回归：`python -m pytest tests/test_core.py tests/test_mcp.py tests/test_ownership_extraction.py -q`，96 passed。
@@ -29,6 +29,9 @@
 - 合并 ticket 06 后的集成尖端复验：Python 116 passed、离线维护 5 passed；`npm run build` 通过，`npm test` 40 passed。
 - 合并 ticket 01、04、06 后的集成复验：定向 Python 102 passed、完整 Python 126 passed、离线维护 5 passed、Worker 40 passed；`compileall` 与 Worker 构建通过。
 - 合并冲突：`service.py` 同时承载 ticket 01 的部分结果/排他导出和 ticket 02 的格式/正文校验；按两侧契约手工合并后，相关回归均通过。
+- 2026-11-08 审查修复：云端格式在账号会话解码后、任何视频/字幕网络请求前规范化；公开 `/api/extract` 回归覆盖大写/空白/重复格式、空/未知/非字符串/混合格式的 400 契约和零外部请求。
+- 云端正文回归覆盖对象、字符串和混合数组均返回 `subtitle_parse_error`；混合数组失败后同一轨道再次请求可读取合法正文，证明拒绝值未污染缓存。
+- 本地重复的正文错误映射已收敛为 `_validated_subtitle_body`，ASR 导出直接调用共享 `write_export`；最终 Worker 57 passed、Python 126 passed、离线维护 5 passed。
 - 外部边界：测试全部使用 mock/临时文件，未访问真实 B 站、下载真实音频或加载 ASR 模型。
 
 剩余风险：真实上游若返回新的正文 schema 变体，首版会按 `subtitle_parse_error` 拒绝；需要在取得脱敏真实样本后显式扩展契约。
