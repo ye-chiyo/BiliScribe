@@ -343,6 +343,130 @@ def test_extract_asr_failure_is_recorded_per_page(tmp_path):
     assert "P1: mock failure" in result["asr_errors"]
 
 
+def test_extract_reports_monotonic_asr_progress(tmp_path):
+    class Engine:
+        model_id = "mock"
+        device = "cpu"
+
+        def transcribe(self, audio_path, *, language="zh", offset_seconds=0,
+                       progress_callback=None):
+            assert progress_callback is not None
+            progress_callback("transcribe", None, "正在转写音频")
+            return [Segment(1, 2, "机器转写")]
+
+    class Source:
+        @contextmanager
+        def open_audio(self, **kwargs):
+            callback = kwargs.get("progress_callback")
+            callback(None, "正在下载 P1 音频")
+            callback(1.0, "P1 音频下载完成")
+            yield tmp_path / "mock.wav"
+
+    class Client:
+        def resolve(self, url): return url
+        def get_video_info(self, **kwargs):
+            return {"bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                    "owner": "UP", "pages": [
+                        {"page": 1, "cid": 101, "part": "正片"}]}
+        def get_subtitle_list(self, *args, **kwargs): return []
+
+    events = []
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda msg: None,
+        asr_engine=Engine(), audio_source=Source(),
+        on_progress=lambda *event: events.append(event),
+    )
+
+    assert result["status"] == "ok"
+    assert events[0][1] == "video_info" and events[0][0] == 0.0
+    assert events[-1][1] == "done" and events[-1][0] == 1.0
+    stages = {event[1] for event in events}
+    assert {"audio", "model", "transcribe", "export", "done"} <= stages
+    fractions = [event[0] for event in events]
+    assert fractions == sorted(fractions)
+    assert any(event[3] for event in events)
+    assert any("正在转写音频" in event[2] for event in events)
+
+
+def test_paraformer_engine_reports_model_and_batch_progress(tmp_path, monkeypatch):
+    import types
+
+    import biliscribe.asr as asr_module
+
+    class FakeAutoModel:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def generate(self, **kwargs):
+            kwargs["progress_callback"](1, 2)
+            kwargs["progress_callback"](2, 2)
+            return [{"sentence_info": [
+                {"text": "你好", "start": 100, "end": 2000},
+            ]}]
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True)
+    fake_funasr = types.ModuleType("funasr")
+    fake_funasr.AutoModel = FakeAutoModel
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "funasr", fake_funasr)
+
+    events = []
+    engine = asr_module.ParaformerEngine()
+    segments = engine.transcribe(
+        tmp_path / "audio.wav",
+        progress_callback=lambda *event: events.append(event),
+    )
+
+    assert engine.device == "cuda"
+    assert engine._model.kwargs["device"] == "cuda"
+    assert segments[0].text == "你好"
+    model_events = [event for event in events if event[0] == "model"]
+    assert model_events[0][1] is None
+    assert model_events[-1][1] == 1.0
+    assert any("已处理" in event[2] for event in events
+               if event[0] == "transcribe")
+    assert events[-1][0] == "transcribe" and events[-1][1] == 1.0
+
+
+def test_job_manager_exposes_fractional_progress_before_link_finishes(
+        tmp_path, monkeypatch):
+    import biliscribe.service as service
+
+    class Client:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def nav(self):
+            return {"isLogin": True, "uname": "tester"}
+
+    monkeypatch.setattr(service, "get_client", lambda: Client())
+    mgr = JobManager()
+    mgr._ensure_worker = lambda: None
+    job_id = mgr.create(
+        "https://www.bilibili.com/video/BV11gYd6UEPv/", out_dir=str(tmp_path),
+    )
+    observed = []
+
+    def fake_extract(client, url, fmts, pages, langs, out, log, *,
+                     on_progress=None, **kwargs):
+        on_progress(0.45, "model", "正在加载本地识别模型", True)
+        observed.append(mgr.get(job_id))
+        return {"status": "ok", "files": ["mock.txt"]}
+
+    monkeypatch.setattr(service, "extract_one", fake_extract)
+    mgr._run(*mgr._q.get_nowait())
+
+    assert observed[0]["percent"] == 45
+    assert observed[0]["stage"] == "model"
+    assert observed[0]["stage_label"] == "正在加载本地识别模型"
+    assert observed[0]["progress_mode"] == "indeterminate"
+    final = mgr.get(job_id)
+    assert final["status"] == "done"
+    assert final["percent"] == 100
+    assert final["stage"] == "done"
+
+
 def test_language_filter_does_not_trigger_asr_when_other_track_exists(tmp_path):
     class Source:
         @contextmanager
@@ -412,9 +536,13 @@ def test_default_markdown_chinese():
     with tempfile.TemporaryDirectory() as temp:
         mgr = JobManager()
         mgr._ensure_worker = lambda: None
-        mgr.create(req.urls, out_dir=temp)
+        job_id = mgr.create(req.urls, out_dir=temp)
         queued = mgr._q.get_nowait()
         assert queued[2] == ["md"] and queued[4] == ["zh"]
+        job = mgr.get(job_id)
+        assert job["stage"] == "queued"
+        assert job["progress_mode"] == "waiting"
+        assert job["elapsed_seconds"] >= 0
 
 
 def test_expired_credentials_are_reported():

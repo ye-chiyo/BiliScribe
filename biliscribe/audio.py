@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping
 from urllib.parse import parse_qs, urlparse
 
+from .asr import AudioProgressCallback
+
 
 class BilibiliAudioSource:
     """Download one Bilibili page and expose a temporary 16 kHz mono WAV."""
@@ -26,7 +28,8 @@ class BilibiliAudioSource:
         self.ydl_factory = ydl_factory
 
     @contextmanager
-    def open_audio(self, *, bvid: str, aid: int, page: Mapping) -> Iterator[Path]:
+    def open_audio(self, *, bvid: str, aid: int, page: Mapping,
+                   progress_callback: AudioProgressCallback | None = None) -> Iterator[Path]:
         del aid
         duration = float(page.get("duration") or 0)
         if duration <= 0:
@@ -52,7 +55,12 @@ class BilibiliAudioSource:
                 "cookiefile": str(cookie_file),
                 "http_headers": {"Referer": f"https://www.bilibili.com/video/{bvid}/"},
                 "max_filesize": self.max_audio_bytes,
-                "progress_hooks": [self._progress_hook],
+                "progress_hooks": [
+                    lambda progress: self._progress_hook(
+                        progress, page_number=int(page["page"]),
+                        progress_callback=progress_callback,
+                    )
+                ],
             }
             factory = self.ydl_factory or self._default_ydl_factory
             try:
@@ -75,7 +83,11 @@ class BilibiliAudioSource:
             if source.stat().st_size > self.max_audio_bytes:
                 raise ValueError(f"下载音频超过大小限制 {self.max_audio_bytes // (1024 * 1024)} MB")
             wav = work_dir / "audio-16k-mono.wav"
+            if progress_callback:
+                progress_callback(None, f"P{int(page['page'])} 音频下载完成，正在转换格式")
             self._to_wav(source, wav)
+            if progress_callback:
+                progress_callback(1.0, f"P{int(page['page'])} 音频已转换为 16 kHz 单声道")
             yield wav
 
     @staticmethod
@@ -124,14 +136,28 @@ class BilibiliAudioSource:
             ) from exc
         return YoutubeDL(options)
 
-    def _progress_hook(self, progress: dict) -> None:
-        if progress.get("status") != "downloading":
+    def _progress_hook(self, progress: dict, *, page_number: int,
+                       progress_callback: AudioProgressCallback | None = None) -> None:
+        status = progress.get("status")
+        if status == "finished":
+            if progress_callback:
+                progress_callback(1.0, f"P{page_number} 音频下载完成")
             return
-        size = progress.get("downloaded_bytes") or 0
+        if status != "downloading":
+            return
+        size = int(progress.get("downloaded_bytes") or 0)
         if size > self.max_audio_bytes:
             raise ValueError(
                 f"下载音频超过大小限制 {self.max_audio_bytes // (1024 * 1024)} MB"
             )
+        if not progress_callback:
+            return
+        total = progress.get("total_bytes") or progress.get("total_bytes_estimate")
+        fraction = min(size / float(total), 1.0) if total else None
+        detail = f"正在下载 P{page_number} 音频（{size / 1024 / 1024:.1f} MB"
+        if total:
+            detail += f" / {float(total) / 1024 / 1024:.1f} MB"
+        progress_callback(fraction, detail + "）")
 
     def _netscape_cookies(self) -> str:
         lines = ["# Netscape HTTP Cookie File"]

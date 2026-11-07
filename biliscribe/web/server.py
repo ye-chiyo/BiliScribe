@@ -100,7 +100,10 @@ def create_app() -> FastAPI:
         if not job:
             return JSONResponse({"error": "not_found"}, status_code=404)
         return {k: job[k] for k in
-                ("id", "status", "logs", "results", "percent", "out_dir")}
+                ("id", "status", "logs", "results", "percent", "out_dir",
+                 "stage", "stage_label", "progress_mode", "created_at",
+                 "started_at", "updated_at", "finished_at",
+                 "elapsed_seconds")}
 
     @app.get("/api/download")
     def download(path: str):

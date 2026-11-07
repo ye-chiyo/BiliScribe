@@ -2,6 +2,7 @@
 """高层编排: 链接 -> 视频信息 -> 各分P字幕 -> 多格式落盘; 含批量作业管理。"""
 from __future__ import annotations
 
+import inspect
 import queue
 import os
 import re
@@ -10,12 +11,34 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from typing import Callable
 
 from . import subtitles as subs_mod
 from .asr import AsrEngine, AudioSource, ParaformerEngine, segments_to_body
 from .api import (BiliClient, BiliError, extract_urls,
                   parse_video_url)
 from .auth import OUTPUT_DIR, get_client
+
+
+ProgressCallback = Callable[[float, str, str, bool], None]
+
+
+def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
+                              progress_callback: Callable) -> list:
+    try:
+        parameters = inspect.signature(engine.transcribe).parameters.values()
+    except (TypeError, ValueError):
+        parameters = ()
+    accepts_callback = any(
+        parameter.name == "progress_callback"
+        or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+    if accepts_callback:
+        return engine.transcribe(
+            audio_path, language="zh", progress_callback=progress_callback,
+        )
+    return engine.transcribe(audio_path, language="zh")
 
 
 def _write_asr_export(path: Path, content: str, encoding: str) -> Path:
@@ -75,8 +98,11 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 pages_spec: str, langs: list[str], out_dir: Path,
                 log, *, asr_engine: AsrEngine | None = None,
                 audio_source: AudioSource | None = None,
-                force_asr: bool = False) -> dict:
+                force_asr: bool = False,
+                on_progress: ProgressCallback | None = None) -> dict:
     url = client.resolve(raw_url.strip())
+    if on_progress:
+        on_progress(0.0, "video_info", "正在读取视频信息", True)
     bvid, aid, linked_page = parse_video_url(url)
     if not bvid and not aid:
         raise BiliError(-1, "链接中未找到 BV/av 号")
@@ -90,6 +116,17 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
     if not page_nos:
         raise ValueError("没有有效的分 P 页码，请检查链接或分 P 选项")
     log(f"视频《{info['title']}》UP主:{info['owner']} | 共 {total} P, 本次处理 {len(page_nos)} P")
+
+    last_progress = [0.0]
+
+    def report_url(fraction: float, stage: str, label: str,
+                   indeterminate: bool = False) -> None:
+        fraction = max(last_progress[0], max(0.0, min(1.0, fraction)))
+        last_progress[0] = fraction
+        if on_progress:
+            on_progress(fraction, stage, label, indeterminate)
+
+    report_url(0.03, "video_info", "已读取视频信息，准备检查字幕", False)
 
     result = {"url": raw_url, "bvid": bvid, "title": info["title"],
               "owner": info["owner"], "pic": info.get("pic", ""),
@@ -111,6 +148,13 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
     for idx, pno in enumerate(page_nos):
         page = next(p for p in info["pages"] if p["page"] == pno)
         label = f"P{pno}" + (f"《{page['part']}》" if multi else "")
+
+        def report_page(within_page: float, stage: str, message: str,
+                        indeterminate: bool = False) -> None:
+            local = (idx + max(0.0, min(1.0, within_page))) / len(page_nos)
+            report_url(local, stage, message, indeterminate)
+
+        report_page(0.02, "checking_subtitles", f"正在检查 {label} 字幕轨")
         if force_asr:
             all_tracks = []
         else:
@@ -121,16 +165,53 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             all_tracks = client.get_subtitle_list(
                 bvid, info["aid"], page["cid"], **subtitle_kwargs)
         tracks = _pick_tracks(all_tracks, langs)
+        report_page(0.08, "checking_subtitles",
+                    f"已完成 {label} 字幕轨检查")
         if force_asr or not all_tracks:
             result["subtitle_absent_pages"].append(pno)
             page_written = False
             if asr_engine is not None and audio_source is not None:
                 try:
+                    log(f"  {label}: 未发现可用字幕，开始下载音频并准备本地转写")
+                    report_page(0.12, "audio", f"正在准备 {label} 音频")
+
+                    def audio_progress(fraction: float | None,
+                                       detail: str) -> None:
+                        ratio = fraction if fraction is not None else 0.0
+                        report_page(0.12 + ratio * 0.28, "audio", detail,
+                                    fraction is None)
+
                     with audio_source.open_audio(
-                            bvid=bvid, aid=info["aid"], page=page) as audio_path:
-                        segments = asr_engine.transcribe(audio_path, language="zh")
+                            bvid=bvid, aid=info["aid"], page=page,
+                            progress_callback=audio_progress) as audio_path:
+                        report_page(
+                            0.42, "model",
+                            f"{label} 音频已就绪，正在加载本地识别模型",
+                            True,
+                        )
+
+                        def asr_progress(stage: str,
+                                         fraction: float | None,
+                                         detail: str) -> None:
+                            if stage == "model":
+                                within = 0.42
+                                indeterminate = fraction is None
+                            elif stage == "transcribe":
+                                within = (0.46 if fraction is None
+                                          else 0.46 + fraction * 0.42)
+                                indeterminate = fraction is None
+                            else:
+                                within = 0.88
+                                indeterminate = fraction is None
+                            report_page(within, stage, detail, indeterminate)
+
+                        segments = _transcribe_with_progress(
+                            asr_engine, audio_path, asr_progress,
+                        )
                     body = segments_to_body(segments)
                     if body:
+                        report_page(0.90, "export",
+                                    f"正在写入 {label} 转写字幕文件")
                         meta = {"title": info["title"], "owner": info["owner"],
                                 "bvid": bvid, "lan_doc": "机器转写（普通话）",
                                 "page": pno, "part": page["part"],
@@ -164,6 +245,9 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         elif not tracks:
             log(f"  {label}: 有字幕轨道，但没有所选语言")
             result["no_subtitle_pages"].append(pno)
+        else:
+            report_page(0.14, "subtitles",
+                        f"已找到 {label} 的 {len(tracks)} 条字幕轨")
         page_had_empty_body = False
         refreshed_tracks = None
         def fetch_track(track):
@@ -172,7 +256,11 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 return approved_fetch(track, bvid, info["aid"], page["cid"],
                                       owner_mid=info.get("owner_mid"))
             return client.fetch_subtitle(track["subtitle_url"], bvid)
-        for t in tracks:
+        for track_index, t in enumerate(tracks):
+            report_page(
+                0.18 + 0.60 * track_index / max(len(tracks), 1),
+                "subtitles", f"正在读取 {label} 字幕正文",
+            )
             signature_failure = None
             try:
                 body = fetch_track(t)
@@ -207,6 +295,10 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             lan = t.get("lan", "unk")
             meta = {"title": info["title"], "owner": info["owner"], "bvid": bvid,
                     "lan_doc": t.get("lan_doc", lan), "page": pno, "part": page["part"]}
+            report_page(
+                0.82, "export",
+                f"正在写入 {label} 的 {t.get('lan_doc', lan)} 字幕文件",
+            )
             for fmt in valid_fmts:
                 if multi:
                     stem = (f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}"
@@ -227,6 +319,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         if tracks and page_had_empty_body and pno not in result["empty_body_pages"]:
             result["empty_body_pages"].append(pno)
         result["pages_done"] += 1
+        report_page(1.0, "page_done", f"{label} 处理完成")
         if idx < len(page_nos) - 1:
             client.polite_sleep()
 
@@ -243,6 +336,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         else:
             result["reason"] = "subtitle_absent"
             result["message"] = "字幕接口未返回 CC/AI 字幕轨。"
+    report_url(1.0, "done", "视频处理完成")
     return result
 
 
@@ -272,9 +366,12 @@ class JobManager:
         job_id = uuid.uuid4().hex[:12]
         out = Path(out_dir) if out_dir else OUTPUT_DIR
         out.mkdir(parents=True, exist_ok=True)
+        now = time.time()
         job = {"id": job_id, "urls": urls, "status": "queued", "logs": [],
-               "results": [], "percent": 0, "created_at": time.time(),
-               "out_dir": str(out)}
+               "results": [], "percent": 0, "created_at": now,
+               "updated_at": now, "started_at": None, "finished_at": None,
+               "stage": "queued", "stage_label": "排队中，等待前一个作业完成",
+               "progress_mode": "waiting", "out_dir": str(out)}
         with self.lock:
             self.jobs[job_id] = job
             self._prune_locked()
@@ -308,7 +405,7 @@ class JobManager:
                 self._run(*item)
             except Exception as e:  # 兜底, 绝不让工作线程死掉
                 job = item[0]
-                job["status"] = "error"
+                self._finish_job(job, "error", "error", f"作业失败: {e}")
                 self._log(job, f"作业失败: {e}")
                 traceback.print_exc()
 
@@ -316,18 +413,47 @@ class JobManager:
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
         with self.lock:
             job["logs"].append(line)
+            job["updated_at"] = time.time()
+
+    def _update_progress(self, job, fraction: float, stage: str, label: str,
+                         indeterminate: bool = False) -> None:
+        percent = min(99, round(max(0.0, min(1.0, fraction)) * 100))
+        with self.lock:
+            job["percent"] = max(job["percent"], percent)
+            job["stage"] = stage
+            job["stage_label"] = label
+            job["progress_mode"] = ("indeterminate" if indeterminate
+                                    else "determinate")
+            job["updated_at"] = time.time()
+
+    def _finish_job(self, job, status: str, stage: str, label: str) -> None:
+        now = time.time()
+        with self.lock:
+            job["status"] = status
+            job["stage"] = stage
+            job["stage_label"] = label
+            job["progress_mode"] = "complete" if status == "done" else "stopped"
+            job["finished_at"] = now
+            job["updated_at"] = now
+            if status == "done":
+                job["percent"] = 100
 
     def _run(self, job, urls, fmts, pages_spec, langs, out,
              asr_enabled=False, asr_engine=None, audio_source=None,
              force_asr=False):
-        job["status"] = "running"
+        now = time.time()
+        with self.lock:
+            job["status"] = "running"
+            job["started_at"] = now
+            job["updated_at"] = now
+        self._update_progress(job, 0.01, "login", "正在检查登录状态", True)
         try:
             with get_client() as client:
                 nav = client.nav()
                 if nav.get("isLogin") is False:
                     reason = "登录凭证已过期" if nav.get("expired") else "未登录"
                     self._log(job, f"{reason}: 游客无法获取字幕, 请先扫码登录")
-                    job["status"] = "need_login"
+                    self._finish_job(job, "need_login", "need_login", reason)
                     return
                 if nav.get("isLogin") is None:
                     self._log(job,
@@ -344,15 +470,30 @@ class JobManager:
                             "BILISCRIBE_ASR_MAX_DURATION_SECONDS", "7200")),
                     )
                 if asr_enabled:
-                    self._log(job, "本地 ASR 已启用；若需转写，首次模型加载或下载期间进度可能暂不变化")
+                    self._log(job, "本地 ASR 已启用；仅在字幕缺失时准备音频，界面会显示模型加载与转写阶段")
                 for i, u in enumerate(urls):
+                    self._update_progress(
+                        job, i / len(urls), "video_info",
+                        f"正在处理第 {i + 1}/{len(urls)} 个链接", True,
+                    )
                     self._log(job, f"({i + 1}/{len(urls)}) 处理: {u}")
+
+                    def update_url_progress(fraction, stage, label,
+                                            indeterminate):
+                        if len(urls) > 1:
+                            label = f"链接 {i + 1}/{len(urls)} · {label}"
+                        self._update_progress(
+                            job, (i + fraction) / len(urls),
+                            stage, label, indeterminate,
+                        )
+
                     try:
                         r = extract_one(client, u, fmts, pages_spec, langs, out,
                                         lambda m: self._log(job, m),
                                         asr_engine=asr_engine if asr_enabled else None,
                                         audio_source=audio_source if asr_enabled else None,
-                                        force_asr=force_asr)
+                                        force_asr=force_asr,
+                                        on_progress=update_url_progress)
                         job["results"].append(r)
                         if r["status"] == "no_subtitle":
                             self._log(job, "  -> 该视频没有可用字幕")
@@ -363,19 +504,34 @@ class JobManager:
                         job["results"].append({"url": u, "status": "error", "reason": e.reason,
                                                "message": str(e),
                                                "files": []})
+                        self._update_progress(
+                            job, (i + 1) / len(urls), "error",
+                            f"第 {i + 1} 个链接提取失败", False,
+                        )
                     except Exception as e:
                         self._log(job, f"  !! 异常: {e}")
                         traceback.print_exc()
                         job["results"].append({"url": u, "status": "error", "message": str(e),
                                                "files": []})
-                    job["percent"] = round((i + 1) / len(urls) * 100)
-            job["percent"] = 100
-            job["status"] = "done"
+                        self._update_progress(
+                            job, (i + 1) / len(urls), "error",
+                            f"第 {i + 1} 个链接处理异常", False,
+                        )
+            self._finish_job(job, "done", "done", "全部完成")
             self._log(job, "全部完成, 文件保存在: " + job["out_dir"])
         except Exception as e:
-            job["status"] = "error"
+            self._finish_job(job, "error", "error", f"作业失败: {e}")
             self._log(job, f"作业失败: {e}")
 
     def get(self, job_id: str) -> dict | None:
         with self.lock:
-            return self.jobs.get(job_id)
+            job = self.jobs.get(job_id)
+            if job is None:
+                return None
+            snapshot = dict(job)
+            snapshot["logs"] = list(job["logs"])
+            snapshot["results"] = list(job["results"])
+            started = job.get("started_at") or job["created_at"]
+            ended = job.get("finished_at") or time.time()
+            snapshot["elapsed_seconds"] = max(0, round(ended - started))
+            return snapshot

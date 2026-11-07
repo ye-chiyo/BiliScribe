@@ -22,6 +22,8 @@ class FakeYDL:
         target = Path(self.options["outtmpl"].replace("%(ext)s", "m4a"))
         target.write_bytes(b"downloaded audio")
         for hook in self.options["progress_hooks"]:
+            hook({"status": "downloading", "downloaded_bytes": 8,
+                  "total_bytes": 16})
             hook({"status": "finished", "downloaded_bytes": target.stat().st_size})
         return {"id": "BV123_p2", "webpage_url": url,
                 "duration": 30}
@@ -47,8 +49,13 @@ def test_bilibili_audio_is_downloaded_converted_and_cleaned(tmp_path, monkeypatc
         temp_dir=tmp_path,
         ydl_factory=lambda options: FakeYDL(options, calls),
     )
+    progress = []
 
-    with source.open_audio(bvid="BV123", aid=456, page={"page": 2, "duration": 30}) as wav:
+    with source.open_audio(
+            bvid="BV123", aid=456, page={"page": 2, "duration": 30},
+            progress_callback=lambda fraction, detail: progress.append(
+                (fraction, detail)),
+    ) as wav:
         assert wav.is_file()
         assert wav.suffix == ".wav"
         assert wav.read_bytes() == b"16khz mono wav"
@@ -61,6 +68,9 @@ def test_bilibili_audio_is_downloaded_converted_and_cleaned(tmp_path, monkeypatc
         assert "buvid3\tdevice" in cookie_path.read_text(encoding="utf-8")
         temp_path = wav.parent
 
+    assert progress[0][0] == 0.5
+    assert any("转换格式" in detail for _, detail in progress)
+    assert progress[-1][0] == 1.0
     assert not temp_path.exists()
     assert not cookie_path.exists()
     assert not created_wavs[0].exists()
