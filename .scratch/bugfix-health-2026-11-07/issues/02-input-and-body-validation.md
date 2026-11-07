@@ -34,6 +34,9 @@
 - 本地重复的正文错误映射已收敛为 `_validated_subtitle_body`，ASR 导出直接调用共享 `write_export`；最终 Worker 57 passed、Python 126 passed、离线维护 5 passed。
 - 2026-11-08 第二轮 review：字段校验现在保留缺字段容错，但校验所有已出现的 `from`/`to` 为有限、非布尔、非负数字，`content` 必须为字符串，且两者同时存在时 `to >= from`。本地与云端公开提取均覆盖非数字时间、非字符串正文和反向时间；失败后正文缓存不被污染，下一次合法请求成功。全部字段缺失、仅正文或仅时间字段的片段仍可导出。
 - 第二轮最终复验：Worker 66 passed、Python 131 passed、离线维护 5 passed。
+- 2026-11-08 第三轮 review：本地 `_request_failure_reason` 与 Worker 对齐。HTTP 401/403 为 `auth_required`，429 为 `rate_limited`，500/503 及其他非成功状态为 `upstream_api_error`；无响应对象的 `httpx.HTTPError` 传输异常仍为 `network_error`，解析/值错误仍为 `subtitle_parse_error`。
+- 本地公开回归覆盖正文 HTTP 500/503、`httpx.ConnectError` 和既有正文 403 签名刷新；503 不导出文件，连接失败保持离线语义，403 仍刷新元数据后成功。Worker 的重复正文格式异常构造已收敛为单一 `invalidSubtitleBody()` helper，行为由既有公开校验回归覆盖。
+- 第三轮最终复验：Worker 66 passed、Python 134 passed、离线维护 5 passed。
 - 外部边界：测试全部使用 mock/临时文件，未访问真实 B 站、下载真实音频或加载 ASR 模型。
 
 剩余风险：真实上游若返回新的正文 schema 变体，首版会按 `subtitle_parse_error` 拒绝；需要在取得脱敏真实样本后显式扩展契约。

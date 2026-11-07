@@ -27,6 +27,8 @@
 - 2026-11-08 second review: Worker HTTP classification now reserves `network_error/offline` for actual fetch/transport exceptions. Non-OK 401 is `auth_required`, 429 is `rate_limited`, and every other status, including 403/500, is `upstream_api_error`; body 403 still enters signature refresh. Nav payload classification now requires literal booleans: only `isLogin === false` is auth-required, `isLogin === true` is logged in, and missing/non-boolean values are upstream unknown errors.
 - Public status regressions cover 401, 403, 429, 500, thrown transport failure, literal false, literal true, missing boolean and string boolean.
 - Second-review integrated Worker suite: 66 passed.
+- 2026-11-08 third review: local subtitle-body HTTP failures now use the same reason boundary as Worker: 401/403 auth-required, 429 rate-limited, every other non-success status upstream; only an actual `httpx.HTTPError` without a response is network/offline. Local public tests cover HTTP 500/503, `httpx.ConnectError`, and unchanged body-403 signature refresh.
+- Third-review final verification: Worker 66 passed, Python 134 passed, offline maintenance 5 passed.
 - Focused validation: `npm run build; node --test --test-name-pattern "status|nav|HTTP authentication" tests/worker.test.mjs` — 6 passed. `node --test tests/client.test.mjs` — 3 passed.
 - Integrated Worker suite after the 2026-11-08 review fix: `npm run build; npm test` — 57 passed, including ownership, Ticket 06 session-cache isolation, review regressions, Worker, and status UI tests.
 - `git diff --check` passed.
