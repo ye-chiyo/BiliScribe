@@ -14,6 +14,7 @@ from ..api import BiliClient, QRLogin, cleanup_cache
 from ..auth import (OUTPUT_DIR, load_credentials, login_status,
                     save_credentials)
 from ..service import JobManager
+from ..subtitles import InvalidFormatError, normalize_formats
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -83,10 +84,16 @@ def create_app() -> FastAPI:
 
     @app.post("/api/extract")
     def extract(req: ExtractReq):
+        try:
+            formats = normalize_formats(req.fmts)
+        except InvalidFormatError as e:
+            return JSONResponse(
+                {"error": e.reason, "message": str(e)}, status_code=400,
+            )
         if not load_credentials():
             return JSONResponse({"error": "not_logged_in"}, status_code=401)
         try:
-            job_id = jobs.create(req.urls, fmts=req.fmts, pages_spec=req.pages,
+            job_id = jobs.create(req.urls, fmts=formats, pages_spec=req.pages,
                                  langs=req.langs, out_dir=req.out_dir,
                                  asr_enabled=req.asr_local,
                                  force_asr=req.asr_force)

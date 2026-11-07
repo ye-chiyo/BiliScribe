@@ -170,6 +170,62 @@ def test_body_network_failure_is_not_reported_as_empty_subtitle(tmp_path):
     assert not list((tmp_path / "exports").glob("*"))
 
 
+@pytest.mark.parametrize("body", [
+    {"not": "segments"},
+    "not-a-segment-list",
+    [{"from": 1, "to": 2, "content": "ok"}, 7],
+])
+def test_malformed_subtitle_body_is_a_parse_error_not_success(tmp_path, body):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path, fmts=["json"])
+
+    assert raised.value.reason == "subtitle_parse_error"
+    assert not list((tmp_path / "exports").glob("*"))
+
+
+def test_polluted_body_cache_is_discarded_and_refetched(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]),
+            body=[{"from": 1, "to": 2, "content": "合法正文"}]) as (client, requests):
+        first = extract(client, tmp_path, fmts=["json"])
+        body_cache = next((tmp_path / "cache").glob("*_body.json"))
+        body_cache.write_text(json.dumps({"not": "segments"}), encoding="utf-8")
+
+        second = extract(client, tmp_path, fmts=["json"])
+
+    exported = json.loads(Path(second["files"][0]).read_text(encoding="utf-8"))
+    assert first["status"] == second["status"] == "ok"
+    assert exported["body"] == [{"from": 1, "to": 2, "content": "合法正文"}]
+    assert sum(request.url.host == "aisubtitle.hdslb.com"
+               for request in requests) == 2
+    assert json.loads(body_cache.read_text(encoding="utf-8")) == [
+        {"from": 1, "to": 2, "content": "合法正文"}
+    ]
+
+
+def test_valid_segment_list_keeps_missing_field_tolerance(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    body = [
+        {"from": 1, "to": 2},
+        {"from": 2, "to": 3, "content": "保留"},
+    ]
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body) as (client, _):
+        result = extract(client, tmp_path, fmts=["json", "txt"])
+
+    outputs = {Path(path).suffix: Path(path) for path in result["files"]}
+    assert result["status"] == "ok"
+    assert json.loads(outputs[".json"].read_text(encoding="utf-8"))["body"] == body
+    assert outputs[".txt"].read_text(encoding="utf-8") == "保留"
+
+
 @pytest.mark.parametrize('key_index', [0, 1])
 @pytest.mark.parametrize('resource', [OPAQUE, '01234567890123456789012345678901'])
 def test_modern_encoded_opaque_subtitle_exports_without_legacy(tmp_path, key_index, resource):

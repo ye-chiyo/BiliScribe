@@ -93,6 +93,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 audio_source: AudioSource | None = None,
                 force_asr: bool = False,
                 on_progress: ProgressCallback | None = None) -> dict:
+    fmts = subs_mod.normalize_formats(fmts)
     url = client.resolve(raw_url.strip())
     if on_progress:
         on_progress(0.0, "video_info", "正在读取视频信息", True)
@@ -285,6 +286,13 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                         raise
                     signature_failure = exc
                     body = []
+                try:
+                    subs_mod.validate_subtitle_body(body)
+                except ValueError:
+                    raise BiliError(
+                        -1, "字幕正文格式无效，请稍后重试。",
+                        reason="subtitle_parse_error",
+                    ) from None
                 if not body and refreshed_tracks is None:
                     invalidate = getattr(client, "invalidate_subtitle_cache", None)
                     if not callable(invalidate):
@@ -300,6 +308,13 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                                         if candidate.get("lan") == t.get("lan")]
                     for candidate in refreshed_tracks:
                         body = fetch_track(candidate)
+                        try:
+                            subs_mod.validate_subtitle_body(body)
+                        except ValueError:
+                            raise BiliError(
+                                -1, "字幕正文格式无效，请稍后重试。",
+                                reason="subtitle_parse_error",
+                            ) from None
                         if body:
                             t = candidate
                             break
@@ -404,6 +419,7 @@ class JobManager:
                asr_enabled: bool = False, asr_engine: AsrEngine | None = None,
                audio_source: AudioSource | None = None,
                force_asr: bool = False) -> str:
+        formats = subs_mod.normalize_formats(fmts if fmts is not None else ["md"])
         urls = extract_urls(urls_text)
         if not urls:
             raise ValueError("未识别到有效的 B 站视频链接")
@@ -424,7 +440,7 @@ class JobManager:
             self._prune_locked()
         if (asr_enabled or force_asr) and asr_engine is None:
             asr_engine = ParaformerEngine()
-        self._q.put((job, urls, fmts or ["md"], pages_spec,
+        self._q.put((job, urls, formats, pages_spec,
                      langs or ["zh"], out, asr_enabled or force_asr,
                      asr_engine, audio_source, force_asr))
         self._ensure_worker()
