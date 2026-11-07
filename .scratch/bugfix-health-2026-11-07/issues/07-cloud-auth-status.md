@@ -4,14 +4,28 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** ready-for-human — implementation and mocked verification complete; no deployed or real Bilibili login was exercised.
 
 **Spec:** [../spec.md](../spec.md)
 
 关联问题：F12；矩阵 S06、U01。
 
-- [ ] 明确 auth-required 响应返回 logged-out/expired 可辨识状态与稳定 reason。
-- [ ] 网络超时、DNS、服务不可达返回 offline，不声称 Cookie 已失效。
-- [ ] 不把 SDk 或任意错误字符串匹配当作唯一分类；依赖拥有的 HTTP/API 错误结构。
-- [ ] 状态响应不回显 Cookie、认证头或原始响应体；页面按两种状态给出不同操作。
-- [ ] Worker mock 覆盖登录成功、明确鉴权失败、网络失败和未知 API 错误。
+- [x] 明确 auth-required 响应返回 logged-out/expired 可辨识状态与稳定 reason。
+- [x] 网络超时、DNS、服务不可达返回 offline，不声称 Cookie 已失效。
+- [x] 不把 SDk 或任意错误字符串匹配当作唯一分类；依赖拥有的 HTTP/API 错误结构。
+- [x] 状态响应不回显 Cookie、认证头或原始响应体；页面按两种状态给出不同操作。
+- [x] Worker mock 覆盖登录成功、明确鉴权失败、网络失败和未知 API 错误。
+
+## Evidence
+
+- `GET /api/status` now returns stable `state` and `reason` fields for `logged_in/ok`, `logged_out/not_logged_in`, `auth_required/auth_required`, `offline/network_error`, and `unknown_error` classifications. Authentication and transport branches classify the owned `error.reason` from `biliGet`/`biliJson`; they do not inspect arbitrary upstream message text.
+- Status error responses omit upstream messages, raw bodies, Cookie values, authentication headers, and encrypted browser-session tokens. Mock-only assertions verify that synthetic `SESSDATA` and sensitive marker strings never appear in responses.
+- The page offers a fresh QR login for `auth_required`, retries `/api/status` for explicit offline or unknown API failures, and does not claim that the cloud session was removed on those paths.
+- Worker mocks cover an authenticated nav response, API-code authentication failure, HTTP 401 authentication failure, thrown transport failure, and unknown API-code failure. Client behavior tests cover the corresponding login, retry, and unknown-status actions.
+- Focused validation: `npm run build; node --test --test-name-pattern "status|nav|HTTP authentication" tests/worker.test.mjs` — 6 passed. `node --test tests/client.test.mjs` — 3 passed.
+- Relevant Worker suite: `npm run build; npm test` — 48 passed, including ownership, Worker, and status UI tests.
+- `git diff --check` passed.
+
+## Remaining risk
+
+- All Bilibili responses and cloud sessions were synthetic. A real expired Bilibili login response and a deployed Worker/network outage were not exercised in this ticket.

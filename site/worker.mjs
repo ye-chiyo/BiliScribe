@@ -163,13 +163,27 @@ async function loginPoll(request, env) {
 
 async function status(request, env) {
   const session = await unseal(readCookie(request, COOKIE_NAME), env);
-  if (!session?.cookies?.SESSDATA) return json({ logged_in: false, uname: '', expires: null });
+  if (!session?.cookies?.SESSDATA)
+    return json({ logged_in: false, state: 'logged_out', reason: 'not_logged_in',
+      uname: '', expires: null });
   try {
     const nav = await biliJson('https://api.bilibili.com/x/web-interface/nav', session.cookies);
-    return json({ logged_in: !!nav.isLogin, uname: nav.uname || '',
+    if (!nav.isLogin)
+      return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
+        uname: '', expires: null });
+    return json({ logged_in: true, state: 'logged_in', reason: 'ok', uname: nav.uname || '',
       expires: Math.floor(session.savedAt / 1000) + 30 * 86400 });
   } catch (error) {
-    return json({ logged_in: false, offline: true, uname: '', error: String(error.message || error) });
+    if (error.reason === 'auth_required')
+      return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
+        uname: '', expires: null });
+    if (error.reason === 'network_error')
+      return json({ logged_in: false, state: 'offline', reason: 'network_error', offline: true,
+        uname: '', expires: null });
+    const reason = ['rate_limited', 'subtitle_parse_error', 'subtitle_api_error']
+      .includes(error.reason) ? error.reason : 'subtitle_api_error';
+    return json({ logged_in: false, state: 'unknown_error', reason,
+      uname: '', expires: null });
   }
 }
 
