@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** done — implemented on `codex/fix-04-audio-limits/worktree`
+**Status:** ready-for-human — implemented on `codex/fix-04-audio-limits/worktree`
 
 **Spec:** [../spec.md](../spec.md)
 

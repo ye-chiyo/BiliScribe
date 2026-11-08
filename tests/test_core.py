@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -204,6 +205,39 @@ def test_web_index_describes_local_asr_boundary():
     assert "成功确认无字幕轨且已启用" in text
     assert "需可选依赖的本地 ASR" in text
     assert "云端服务仍只提取已有字幕" in text
+
+
+def test_readme_does_not_promise_asr_for_subtitle_errors():
+    text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "包括确认返回其他视频的字幕轨" not in text
+    assert "归属校验" in text and "不会启动 ASR" in text
+    assert "网络、登录、限流、解析和字幕归属错误会保留为错误" in text
+
+
+def test_work_package_ticket_statuses_use_allowed_vocabulary():
+    issues = (
+        Path(__file__).resolve().parent.parent
+        / ".scratch"
+        / "bugfix-health-2026-11-07"
+        / "issues"
+    )
+    allowed = {
+        "needs-triage", "needs-info", "ready-for-agent",
+        "ready-for-human", "wontfix",
+    }
+    observed = {}
+    for path in issues.glob("*.md"):
+        match = re.search(r"^\*\*Status:\*\*\s+([^\s—（(]+)", path.read_text(
+            encoding="utf-8"
+        ), re.MULTILINE)
+        assert match, f"missing Status line: {path.name}"
+        observed[path.name] = match.group(1)
+
+    assert observed
+    assert set(observed.values()) <= allowed
 
 
 def test_cli_rejects_invalid_formats_before_login_check(monkeypatch, capsys):

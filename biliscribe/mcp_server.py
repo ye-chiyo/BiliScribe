@@ -17,7 +17,7 @@ from . import subtitles as subs_mod
 from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
-from .exports import write_asr_exports, write_export
+from .exports import write_asr_exports
 from .provenance import local_audio_asr_provenance
 from .service import extract_one
 from .subtitles import normalize_formats
@@ -121,15 +121,6 @@ def _asr_importable() -> bool:
         return True
     except ImportError:
         return False
-
-
-def _write_export(output_dir: Path, source_stem: str, fmt: str,
-                  content: str, encoding: str) -> Path:
-    """Create an export without replacing a previous transcription."""
-    safe_stem = subs_mod.safe_filename(source_stem)
-    return write_export(
-        output_dir / f"{safe_stem}.asr.{fmt}", content, encoding,
-    )
 
 
 @mcp.tool()

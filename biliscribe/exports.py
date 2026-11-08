@@ -9,6 +9,18 @@ from typing import Any
 from .subtitles import render, safe_filename
 
 
+ASR_STEM_SUFFIX = ".asr"
+MAX_ASR_STEM_LENGTH = 80
+
+
+def _safe_asr_stem(stem: str) -> str:
+    """Sanitize the base while reserving room for the ASR identity suffix."""
+    base = stem[:-len(ASR_STEM_SUFFIX)] if stem.endswith(ASR_STEM_SUFFIX) else stem
+    return safe_filename(
+        base, MAX_ASR_STEM_LENGTH - len(ASR_STEM_SUFFIX),
+    ) + ASR_STEM_SUFFIX
+
+
 def write_export(path: Path, content: str, encoding: str) -> Path:
     """Write content to a new file, adding a numbered suffix on collision."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,7 +46,7 @@ def write_asr_exports(
 ) -> list[dict[str, Any]]:
     """Render ASR formats and attach non-overwriting provenance sidecars."""
     artifacts: list[dict[str, Any]] = []
-    stem = safe_filename(stem)
+    stem = _safe_asr_stem(stem)
     for fmt in formats:
         encoding = "utf-8-sig" if fmt == "srt" else "utf-8"
         subtitle_path = write_export(

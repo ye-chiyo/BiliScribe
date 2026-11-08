@@ -49,7 +49,7 @@ $env:HF_HOME = 'D:\AI\BiliScribe-model-cache\huggingface'
 
 - MCP 提供可选 stdio 接口和独立依赖清单；ASR 默认关闭，音频路径受 allowlist 限制。MCP 的 B 站字幕工具不下载音频或自动回退，独立本地音频转写工具可选启用。
 - P2/P3 离线测试覆盖 `ParaformerEngine` 延迟加载、`LocalAudioSource`、按分 P 回退、ASR 错误隔离，以及 yt-dlp Cookie 临时文件、归属/大小/时长校验、ffmpeg 转码和异常清理。
-- 已使用当前本地 B 站登录会话对 `BV1NG9xBUEju` 验证串轨字幕拒绝后进入本地音频下载、ffmpeg 转码、CUDA ASR 和 Markdown 导出；结果标记为“机器转写（普通话）”。此项验证回退链路，不构成对识别准确率的人工评测。
+- 早期人工验证曾记录旧版本的串轨后回退行为；该行为已被现行边界取代。字幕归属冲突会保留为错误，不下载音频或启动 ASR；当前只有字幕查询成功且确认没有有效字幕轨时才会按入口设置回退。该历史记录不构成对识别准确率的人工评测。
 - 本地语音样本 smoke test 使用 FunASR 模型仓库随附的 `asr_example.wav`；仓库未包含可重复使用的真实普通话音频样本。
 
 ## 限制

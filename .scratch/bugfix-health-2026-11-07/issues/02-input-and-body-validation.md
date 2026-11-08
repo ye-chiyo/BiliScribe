@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** done
+**Status:** ready-for-human — implemented and verified with mocked boundaries
 
 **Spec:** [../spec.md](../spec.md)
 

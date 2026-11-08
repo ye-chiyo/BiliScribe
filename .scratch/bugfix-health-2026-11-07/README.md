@@ -1,7 +1,7 @@
 # 健康检查 bug 修复工作包
 
 日期：2026-11-07（Asia/Shanghai），集成更新：2026-11-08
-状态：`01`、`02`、`03`、`04`、`05`、`06`、`07`、`08` 已实现。集成分支为 `codex/bugfix-health-integration`。
+状态：`01`–`08` 均已实现并进入 `ready-for-human`；真实上游/部署验收仍按各 ticket 的边界记录。集成分支为 `codex/bugfix-health-integration`。
 
 本工作包把 [健康检查问题清单](../project-health-review-2026-11-07/findings.md) 中可进入修复的问题整理为纵向 tickets。原始来源包括：
 

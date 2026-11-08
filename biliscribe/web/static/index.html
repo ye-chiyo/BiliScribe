@@ -660,10 +660,102 @@
 
   /* ---------- 提取作业 ---------- */
   var jobTimer = null;
-  var TERMINAL_JOB_STATUSES = {
-    done:true, partial:true, error:true, need_login:true,
-    no_subtitle:true, asr_error:true, asr_empty:true
+  var JOB_STATUS_META = {
+    queued: {
+      terminal:false, finishStages:false, category:'pending',
+      resultBadge:'ok-badge', resultLabel:'排队中', resultDetail:null, toast:null
+    },
+    running: {
+      terminal:false, finishStages:false, category:'pending',
+      resultBadge:'ok-badge', resultLabel:'处理中', resultDetail:null, toast:null
+    },
+    ok: {
+      terminal:false, finishStages:false, category:'success',
+      resultBadge:'ok-badge', resultLabel:'成功', resultDetail:null, toast:null
+    },
+    done: {
+      terminal:true, finishStages:true, category:'success',
+      resultBadge:'ok-badge', resultLabel:'成功', resultDetail:null,
+      toast:function(j, ctx){
+        return {type:'ok', text:'提取完成，共 '+ctx.fileN+' 个文件'};
+      }
+    },
+    partial: {
+      terminal:true, finishStages:true, category:'partial',
+      resultBadge:'warn-badge', resultLabel:'部分完成',
+      resultDetail:function(r){
+        return {
+          className:'',
+          text:'部分完成：'+esc(r.message||'部分字幕轨提取失败，已保留成功产物。')
+        };
+      },
+      toast:function(j, ctx){
+        return ctx.fileN>0
+          ? {type:'info', text:'部分完成，已保留 '+ctx.fileN+' 个成功文件'}
+          : null;
+      }
+    },
+    error: {
+      terminal:true, finishStages:false, category:'error',
+      resultBadge:'err-badge', resultLabel:'失败',
+      resultDetail:function(r){
+        return {className:'err', text:'失败原因：'+esc(r.message||'未知错误')};
+      },
+      toast:function(j){
+        var lastLog = j.logs && j.logs.length ? j.logs[j.logs.length-1] : '未知错误';
+        return {type:'err', text:'作业失败：'+lastLog};
+      }
+    },
+    need_login: {
+      terminal:true, finishStages:false, category:'auth',
+      resultBadge:'err-badge', resultLabel:'需要登录', resultDetail:null,
+      toast:function(){
+        return {type:'err', text:'登录已失效，请重新扫码'};
+      }
+    },
+    no_subtitle: {
+      terminal:true, finishStages:true, category:'empty',
+      resultBadge:'warn-badge', resultLabel:'未找到所选语言',
+      resultDetail:function(r){
+        var ps = (r.no_subtitle_pages||[]).length
+          ? '（分P：'+r.no_subtitle_pages.join(',')+'）' : '';
+        return {
+          className:'',
+          text:esc(r.message || ('已成功检查字幕轨，但没有找到所选语言的 CC / AI 字幕'+ps+'。'))
+        };
+      },
+      toast:function(){
+        return {type:'info', text:'未找到可导出的 CC / AI 字幕'};
+      }
+    },
+    asr_error: {
+      terminal:true, finishStages:true, category:'error',
+      resultBadge:'err-badge', resultLabel:'转写失败', resultDetail:null,
+      toast:function(){
+        return {type:'err', text:'本地 ASR 转写失败，请查看结果详情'};
+      }
+    },
+    asr_empty: {
+      terminal:true, finishStages:true, category:'empty',
+      resultBadge:'warn-badge', resultLabel:'未识别到文字',
+      resultDetail:function(r){
+        return {
+          className:'',
+          text:esc(r.message || '本地 ASR 已执行，但没有识别到可导出的文字。')
+        };
+      },
+      toast:function(){
+        return {type:'info', text:'本地 ASR 已执行，但没有识别到可导出的文字'};
+      }
+    }
   };
+  var DEFAULT_JOB_STATUS_META = {
+    terminal:false, finishStages:false, category:'unknown',
+    resultBadge:'err-badge', resultLabel:'失败', resultDetail:null, toast:null
+  };
+  function jobStatusMeta(status){
+    return JOB_STATUS_META[status] || DEFAULT_JOB_STATUS_META;
+  }
   var STAGE_STEP = {
     video_info:0, checking_subtitles:0, subtitles:0,
     audio:1, model:2, asr:2, transcribe:2,
@@ -671,8 +763,7 @@
   };
   function renderStages(stage, status){
     var current = STAGE_STEP[stage];
-    var finished = ['done','partial','no_subtitle','asr_empty','asr_error']
-      .indexOf(status) >= 0;
+    var finished = jobStatusMeta(status).finishStages;
     document.querySelectorAll('#stageStrip span').forEach(function(el, index){
       var step = parseInt(el.getAttribute('data-step'),10);
       el.classList.toggle('done', finished || (current != null && step < current));
@@ -822,7 +913,7 @@
           $('log').textContent += j.logs[seen]+'\n'; seen++;
           $('log').scrollTop = $('log').scrollHeight;
         }
-        if(Object.prototype.hasOwnProperty.call(TERMINAL_JOB_STATUSES,j.status)){
+        if(jobStatusMeta(j.status).terminal){
           stopJobPolling(); setRunning(false);
           finishJob(j);
         } else {
@@ -845,21 +936,14 @@
 
   function finishJob(j){
     $('runBox').style.display='none';
-    if(j.status==='need_login'){
-      toast('登录已失效，请重新扫码','err');
-      openLogin(); return;
-    }
-    if(j.status==='error'){
-      var lastLog = j.logs && j.logs.length ? j.logs[j.logs.length-1] : '未知错误';
-      toast('作业失败：'+lastLog,'err');
-    } else if(j.status==='asr_error'){
-      toast('本地 ASR 转写失败，请查看结果详情','err');
-    } else if(j.status==='asr_empty'){
-      toast('本地 ASR 已执行，但没有识别到可导出的文字','info');
-    } else if(j.status==='no_subtitle'){
-      toast('未找到可导出的 CC / AI 字幕','info');
-    }
     renderResults(j);
+    var meta = jobStatusMeta(j.status);
+    var fileN = (j.results||[]).reduce(function(total, r){
+      return total + (r.files||[]).length;
+    }, 0);
+    var notice = meta.toast ? meta.toast(j, {fileN:fileN}) : null;
+    if(notice) toast(notice.text, notice.type);
+    if(meta.category==='auth') openLogin();
   }
 
   var FT_COLOR = {srt:'srt',vtt:'vtt',txt:'txt',json:'json',md:'md'};
@@ -888,13 +972,8 @@
 
     var html='';
     results.forEach(function(r){
-      var badge, txt;
-      if(r.status==='ok'){ badge='ok-badge'; txt='成功'; }
-      else if(r.status==='partial'){ badge='warn-badge'; txt='部分完成'; }
-      else if(r.status==='asr_error'){ badge='err-badge'; txt='转写失败'; }
-      else if(r.status==='asr_empty'){ badge='warn-badge'; txt='未识别到文字'; }
-      else if(r.status==='no_subtitle'){ badge='warn-badge'; txt='未找到所选语言'; }
-      else { badge='err-badge'; txt='失败'; }
+      var statusMeta = jobStatusMeta(r.status);
+      var badge = statusMeta.resultBadge, txt = statusMeta.resultLabel;
       var title = esc(r.title || r.url || '未知视频');
       var meta = [];
       if(r.owner) meta.push('UP主：'+esc(r.owner));
@@ -909,16 +988,9 @@
       if(r.files && r.files.length){
         html += '<div class="file-grid">'+r.files.map(fileBlock).join('')+'</div>';
       }
-      if(r.status==='no_subtitle'){
-        var ps = (r.no_subtitle_pages||[]).length ? '（分P：'+r.no_subtitle_pages.join(',')+'）' : '';
-        html += '<div class="sub-msg">'+esc(r.message || ('已成功检查字幕轨，但没有找到所选语言的 CC / AI 字幕'+ps+'。'))+'</div>';
-      }
-      if(r.status==='asr_empty'){
-        html += '<div class="sub-msg">'+esc(r.message || '本地 ASR 已执行，但没有识别到可导出的文字。')+'</div>';
-      }
-      if(r.status==='error'||r.status==='partial'){
-        var prefix = r.status==='partial' ? '部分完成：' : '失败原因：';
-        html += '<div class="sub-msg '+(r.status==='partial'?'':'err')+'">'+prefix+esc(r.message||(r.status==='partial'?'部分字幕轨提取失败，已保留成功产物。':'未知错误'))+'</div>';
+      if(statusMeta.resultDetail){
+        var detail = statusMeta.resultDetail(r);
+        html += '<div class="sub-msg '+detail.className+'">'+detail.text+'</div>';
       }
       if(r.asr_errors && r.asr_errors.length){
         html += '<div class="sub-msg err">本地 ASR 错误：'+r.asr_errors.map(esc).join('；')+'</div>';
@@ -927,8 +999,6 @@
     });
     $('resBody').innerHTML = html;
     $('resCard').style.display='block';
-    if(allOk) toast('提取完成，共 '+fileN+' 个文件','ok');
-    else if(fileN>0) toast('部分完成，已保留 '+fileN+' 个成功文件','info');
   }
 
   /* ---------- 输出文件夹 ---------- */

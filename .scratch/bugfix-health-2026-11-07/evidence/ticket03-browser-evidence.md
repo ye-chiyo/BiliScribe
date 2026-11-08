@@ -56,6 +56,12 @@
 - 被 Playwright 显式中断的网络请求在第三次失败后停止，显示恢复指引并恢复按钮。
 - 失败请求仅来自显式 `route.abort('failed')` 的 offline 场景。
 
+### 统一状态元数据回归
+
+- `JOB_STATUS_META` 统一驱动终态轮询、阶段完成状态、结果徽标、详情文案和 toast；新增状态无需在多处 cascade 中重复声明。
+- `no_subtitle` 显示黄色“未找到所选语言”；`asr_empty` 显示黄色“未识别到文字”；`asr_error` 显示红色“转写失败”；普通 `error` 显示红色“失败”。
+- 上述四种终态、成功、单视频 partial 和批量 partial 均恢复开始按钮；404、无效 JSON 和网络重试耗尽均显示 `已停止`。
+
 ## 截图
 
 - [成功](ticket03-success.png)
