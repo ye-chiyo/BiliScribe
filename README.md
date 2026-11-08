@@ -98,6 +98,7 @@ CLI 仍需显式传入 `--asr local` 且设置 `BILISCRIBE_ASR_ENABLED=true`；M
 - 多 P 视频：自动建立 `{标题}_{BV号}/` 子文件夹，文件名为 `P{序号}-{分P标题}.{语言}.{格式}`
 - **SRT 文件带 UTF-8 BOM**，Windows 记事本 / Pr / 剪映可直接正确识别中文，不会乱码
 - VTT / TXT / JSON / Markdown 为 UTF-8 编码；时间轴已做毫秒进位处理（不会出现 `,1000` 毫秒）
+- 本地 ASR 文件使用 `*.asr.*` 标识。SRT/VTT/TXT 旁会生成同名的 `.provenance.json`；JSON 内嵌完整 `provenance`，Markdown 在页头显示机器转写标识、来源、模型、设备和时间戳来源。重复导出时字幕与伴生文件都会编号避让，不会覆盖旧结果。
 
 ## 目录结构
 
@@ -109,6 +110,7 @@ BiliScribe/
 │  ├─ subtitles.py    # SRT/VTT/TXT/JSON/MD 转换（时间轴进位/缺字段容错）
 │  ├─ service.py      # 提取编排、语言筛选、串行作业队列、文件命名
 │  ├─ asr.py          # 可选 Paraformer 引擎与字幕片段接口
+│  ├─ provenance.py   # 本地 ASR 与 MCP 共用的版本化机器转写溯源
 │  ├─ audio.py        # 可选 B 站音频下载、ffmpeg 转码、临时文件清理
 │  ├─ mcp_server.py   # 可选 stdio MCP 服务
 │  ├─ cli.py          # 命令行入口
