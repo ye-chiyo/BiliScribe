@@ -17,7 +17,8 @@ from . import subtitles as subs_mod
 from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
-from .exports import write_export
+from .exports import write_asr_exports, write_export
+from .provenance import local_audio_asr_provenance
 from .service import extract_one
 from .subtitles import normalize_formats
 
@@ -177,23 +178,35 @@ def transcribe_local_audio(audio_path: str, output_format: str | None = None) ->
             segments = engine.transcribe(wav_path, language="zh")
     body = segments_to_body(segments)
     export_path = None
+    provenance_path = None
+    artifacts = []
+    timestamp_source = (
+        segments[0].timestamp_source if segments else "paraformer_sentence_info"
+    )
+    provenance = local_audio_asr_provenance(
+        audio_path=source,
+        engine=engine,
+        timestamp_source=timestamp_source,
+    )
     if export_format:
         fmt = export_format
         output_dir = Path(os.environ.get("BILISCRIBE_MCP_OUTPUT_DIR", OUTPUT_DIR)).expanduser()
         output_dir.mkdir(parents=True, exist_ok=True)
         output_dir = output_dir.resolve()
-        meta = {"title": source.stem, "subtitle_source": "asr",
-                "asr_model": engine.model_id, "asr_device": engine.device or ASR_DEVICE,
-                "asr_timestamp_source": "paraformer_sentence_info"}
-        encoding = "utf-8-sig" if fmt == "srt" else "utf-8"
-        target = _write_export(output_dir, source.stem, fmt,
-                               subs_mod.render(fmt, body, meta), encoding)
-        export_path = str(target)
+        meta = {"title": source.stem, "lan_doc": "机器转写（普通话）"}
+        stem = f"{subs_mod.safe_filename(source.stem)}.asr"
+        artifacts = write_asr_exports(
+            output_dir, stem, [fmt], body, meta, provenance,
+        )
+        export_path = artifacts[0]["path"]
+        provenance_path = artifacts[0]["provenance_path"]
     return {
         "audio_path": str(source), "duration_seconds": duration,
         "source": "asr", "model_id": engine.model_id,
         "device": engine.device or ASR_DEVICE,
-        "segments": body, "output_path": export_path,
+        "segments": body, "provenance": provenance,
+        "output_path": export_path, "provenance_path": provenance_path,
+        "artifacts": artifacts,
     }
 
 

@@ -19,7 +19,8 @@ from .asr import AsrEngine, AudioSource, ParaformerEngine, segments_to_body
 from .api import (BiliClient, BiliError, extract_urls,
                   parse_video_url, subtitle_resource_id)
 from .auth import OUTPUT_DIR, get_client
-from .exports import write_export
+from .exports import write_asr_exports, write_export
+from .provenance import bilibili_asr_provenance
 
 
 ProgressCallback = Callable[[float, str, str, bool], None]
@@ -251,24 +252,38 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                     if body:
                         report_page(0.90, "export",
                                     f"正在写入 {label} 转写字幕文件")
+                        timestamp_source = segments[0].timestamp_source
+                        provenance = bilibili_asr_provenance(
+                            bvid=bvid, aid=info["aid"], page=pno,
+                            part=page["part"], engine=asr_engine,
+                            timestamp_source=timestamp_source,
+                        )
                         meta = {"title": info["title"], "owner": info["owner"],
                                 "bvid": bvid, "lan_doc": "机器转写（普通话）",
-                                "page": pno, "part": page["part"],
-                                "subtitle_source": "asr",
-                                "asr_model": getattr(asr_engine, "model_id", "unknown"),
-                                "asr_device": getattr(asr_engine, "device", None) or
-                                              getattr(asr_engine, "requested_device", "unknown"),
-                                "asr_timestamp_source": segments[0].timestamp_source}
-                        for fmt in valid_fmts:
-                            stem = (f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}.asr"
-                                    if multi else f"{title_part}_{bvid}.asr")
-                            fpath = video_dir / f"{stem}.{fmt}"
-                            enc = "utf-8-sig" if fmt == "srt" else "utf-8"
-                            fpath = write_export(
-                                fpath, subs_mod.render(fmt, body, meta), enc)
-                            result["files"].append(str(fpath))
+                                "page": pno, "part": page["part"]}
+                        stem = (
+                            f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}.asr"
+                            if multi else f"{title_part}_{bvid}.asr"
+                        )
+                        artifacts = write_asr_exports(
+                            video_dir, stem, valid_fmts, body, meta, provenance,
+                        )
+                        track_files = []
+                        for artifact in artifacts:
+                            for key in ("path", "provenance_path"):
+                                value = artifact[key]
+                                if value:
+                                    result["files"].append(value)
+                                    track_files.append(value)
                         result["tracks"] += 1
                         result["sources"].append("asr")
+                        result["track_results"].append({
+                            "status": "ok", "page": pno,
+                            "lan": "asr-zh", "lan_doc": "机器转写（普通话）",
+                            "source": "asr", "files": track_files,
+                            "body": body, "provenance": provenance,
+                            "artifacts": artifacts,
+                        })
                         page_written = True
                         log(f"  {label} [机器转写] {len(body)} 条 -> {', '.join(valid_fmts)}")
                     else:

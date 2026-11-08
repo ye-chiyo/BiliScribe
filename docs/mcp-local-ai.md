@@ -66,7 +66,8 @@ The MCP server offers three tools:
 - `extract_subtitles`: exports existing Bilibili CC/AI subtitle tracks. It does
   not download video audio or invoke ASR when tracks are absent.
 - `transcribe_local_audio`: transcribes a local audio file with Paraformer and
-  optionally writes `srt`, `vtt`, `txt`, `json` or `md` output.
+  optionally writes `srt`, `vtt`, `txt`, `json` or `md` output. The direct
+  result includes the versioned machine-transcription provenance.
 
 ## MCP client configuration
 
@@ -103,6 +104,27 @@ changed with `BILISCRIBE_MCP_OUTPUT_DIR`. Model cache paths remain separate from
 temporary audio, which is removed when each transcription call finishes.
 Exports never replace an existing file. Repeated runs use names such as
 `recording.asr.2.srt` and `recording.asr.3.srt`.
+
+## Machine-transcription provenance
+
+`transcribe_local_audio` returns a `provenance` object with the same versioned
+schema used by BiliScribe's local Bilibili ASR extraction. Schema version 1
+contains:
+
+- `schema: "biliscribe.asr-provenance"` and `schema_version: 1`
+- `kind: "machine_transcription"` and a stable `identifier`
+- `source_type: "local_audio"` plus a non-sensitive source description
+- `model_id`, `requested_device`, `actual_device`, and `timestamp_source`
+
+The schema contains no credentials, signed URLs, or full local file path.
+Optional SRT, VTT, and TXT exports write a sibling
+`<subtitle filename>.provenance.json`; JSON embeds the same object as a
+top-level `provenance` field; Markdown shows the provenance in its header.
+The companion name is derived from the actual subtitle filename, and both use
+exclusive creation, so later exports never replace earlier artifacts.
+The response's `artifacts` array reports each subtitle `path`,
+`provenance_mode`, and any `provenance_path`, so clients can keep stable
+references without inferring companion names.
 
 `get_capabilities` reports `credentials_present`, which only means a local
 credential file exists. It reports `login_status: "not_checked"` because the
