@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — preserve partial results; 02 — validate input and body.
 
-**Status:** done
+**Status:** ready-for-human — implementation and mocked browser verification complete
 
 **Spec:** [../spec.md](../spec.md)
 
@@ -36,6 +36,8 @@
   [浏览器证据](../evidence/ticket03-browser-evidence.md)；
   [FastAPI harness](../evidence/ticket03_browser_harness.py)；
   [Playwright CLI 旅程](../evidence/ticket03_browser_check.mjs)。
+- 2026-11-08 review fix：页面删除独立的 terminal 集合、阶段完成集合、结果徽标 cascade、详情 cascade 和 toast cascade，统一由 `JOB_STATUS_META` 声明 `terminal`、`finishStages`、`category`、结果文案和 toast。后端终态标签收敛到 `JOB_STATUS_LABELS`。
+- 浏览器 harness 新增 `no_subtitle`、`asr_empty`、`asr_error` 和普通 `error` 终态断言；成功、单视频/批量 partial、四种失败终态、404、无效 JSON 和网络重试耗尽均由真实 Chromium 执行。
 
 ## Verification
 

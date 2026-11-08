@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** done（2026-11-07）
+**Status:** ready-for-human — implemented and verified with mocked boundaries
 
 **Spec:** [../spec.md](../spec.md)
 
@@ -45,6 +45,7 @@
 - 最终审查修复分支复验：Worker 57 passed，Python 126 passed，离线维护 5 passed；`compileall` 和 `git diff --check` 通过。
 - 第二轮 review 修复把两处重复 `track_errors` 对象收敛为 `trackErrorResult(page, track, error)`；现有 `partial`、全失败首错和跨页结果行为保持由公开测试覆盖。
 - 延期架构判断：暂不拆分 `extract_one` 的单轨处理/分页聚合职责，也暂不引入贯穿 bvid、aid、cid、cookies、owner 的显式 extraction context。这两项会扩大并发与签名刷新路径的改动面，留待独立架构票评估。
+- 2026-11-08 review fix 判断：仍不在本 bugfix 中拆分 `extract_one`。本轮只把前端终态与后端终态标签的小型重复映射收敛，避免在 provenance、输出 artifact 和 partial 归并刚稳定时重写核心编排。
 - 第二轮最终复验：Worker 66 passed、Python 131 passed、离线维护 5 passed；`compileall` 与 `git diff --check` 通过。
 
 验证命令与结果（Python 3.13.13，所有外部 B 站、音频和 ASR 边界均 mock）：

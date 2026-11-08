@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — safe export writer and artifact identity.
 
-**Status:** done — implemented on `codex/fix-08-web-output-contract/worktree`
+**Status:** ready-for-human — implemented on `codex/fix-08-web-output-contract/worktree`
 
 **Spec:** [../spec.md](../spec.md)
 

@@ -7,6 +7,7 @@ import pytest
 
 mcp_sdk = pytest.importorskip("mcp")
 from biliscribe import mcp_server
+from biliscribe.exports import write_asr_exports
 
 
 def test_mcp_registers_expected_tools():
@@ -103,14 +104,23 @@ def test_extract_tool_reports_malformed_body_reason(tmp_path, monkeypatch):
         ))
 
 
-def test_export_uses_a_new_name_instead_of_overwriting(tmp_path):
-    first = mcp_server._write_export(tmp_path, "meeting", "txt", "first", "utf-8")
-    second = mcp_server._write_export(tmp_path, "meeting", "txt", "second", "utf-8")
+def test_shared_asr_export_uses_a_new_name_instead_of_overwriting(tmp_path):
+    provenance = {"schema": "biliscribe.asr-provenance", "schema_version": 1}
+    first = write_asr_exports(
+        tmp_path, "meeting.asr", ["txt"],
+        [{"from": 1, "to": 2, "content": "first"}], {}, provenance,
+    )[0]
+    second = write_asr_exports(
+        tmp_path, "meeting.asr", ["txt"],
+        [{"from": 1, "to": 2, "content": "second"}], {}, provenance,
+    )[0]
 
-    assert first.name == "meeting.asr.txt"
-    assert second.name == "meeting.asr.2.txt"
-    assert first.read_text(encoding="utf-8") == "first"
-    assert second.read_text(encoding="utf-8") == "second"
+    assert Path(first["path"]).name == "meeting.asr.txt"
+    assert Path(second["path"]).name == "meeting.asr.2.txt"
+    assert Path(first["path"]).read_text(encoding="utf-8") == "first"
+    assert Path(second["path"]).read_text(encoding="utf-8") == "second"
+    assert Path(first["provenance_path"]).name == "meeting.asr.txt.provenance.json"
+    assert Path(second["provenance_path"]).name == "meeting.asr.2.txt.provenance.json"
 
 
 def test_audio_allowlist_checks_resolved_file(tmp_path, monkeypatch):

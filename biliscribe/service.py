@@ -25,6 +25,15 @@ from .provenance import bilibili_asr_provenance
 
 ProgressCallback = Callable[[float, str, str, bool], None]
 
+JOB_STATUS_LABELS = {
+    "done": "全部完成",
+    "partial": "部分完成，已保留成功产物",
+    "no_subtitle": "未找到可导出的字幕",
+    "asr_empty": "本地转写未识别到文字",
+    "asr_error": "本地转写失败",
+    "error": "作业失败",
+}
+
 
 def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
                               progress_callback: Callable) -> list:
@@ -99,18 +108,20 @@ def _aggregate_job_outcome(results: list[dict]) -> tuple[str, str]:
     if not results:
         return "error", "作业未产生任何结果"
     if all(result.get("status") == "ok" for result in results):
-        return "done", "全部完成"
-    if any(result.get("files") for result in results):
-        return "partial", "部分完成，已保留成功产物"
-
-    statuses = {result.get("status") for result in results}
-    if statuses == {"no_subtitle"}:
-        return "no_subtitle", "未找到可导出的字幕"
-    if statuses == {"asr_empty"}:
-        return "asr_empty", "本地转写未识别到文字"
-    if "asr_error" in statuses:
-        return "asr_error", "本地转写失败"
-    return "error", "作业失败"
+        status = "done"
+    elif any(result.get("files") for result in results):
+        status = "partial"
+    else:
+        statuses = {result.get("status") for result in results}
+        if statuses == {"no_subtitle"}:
+            status = "no_subtitle"
+        elif statuses == {"asr_empty"}:
+            status = "asr_empty"
+        elif "asr_error" in statuses:
+            status = "asr_error"
+        else:
+            status = "error"
+    return status, JOB_STATUS_LABELS[status]
 
 
 def extract_one(client: BiliClient, raw_url: str, fmts: list[str],

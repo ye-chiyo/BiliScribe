@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — safe exports and collision handling.
 
-**Status:** done — implemented on `codex/fix-05-asr-provenance/worktree`
+**Status:** ready-for-human — implemented on `codex/fix-05-asr-provenance/worktree`
 
 **Spec:** [../spec.md](../spec.md)
 
@@ -44,7 +44,7 @@ TDD 证据：首个公开回归最初因 ASR 结果没有 `track_results[0]` 失
 
 ```text
 python -m pytest -q
-156 passed
+160 passed
 
 python -m unittest tests.test_offline_maintenance -v
 5 passed
@@ -63,3 +63,11 @@ PASS
 ```
 
 未覆盖：真实 B 站 ASR 音频、真实 FunASR/PyTorch 模型输出、多进程同时写同一目标目录的压力场景。固定 fixture 已验证 schema、五格式载体、碰撞避让、字段一致性和脱敏；真实模型仍需人工验收。
+
+## 2026-11-08 Review Fix
+
+- `write_asr_exports` 在清洗文件名时为 `.asr` 后缀预留长度；80+ 字符的 B 站/MCP stem 仍稳定生成 `*.asr.<format>`，伴生文件从实际字幕文件名派生。
+- 删除仅供旧测试使用的 `mcp_server._write_export`；共享 writer 回归改为验证 `write_asr_exports` 的正文、字幕文件和 provenance 伴生文件均不覆盖。
+- README 与历史 ASR 验证文档删除了“归属冲突/串轨会触发 ASR”的旧承诺。网络、登录、限流、解析和归属错误均保留为错误；只有字幕查询成功并确认无轨才允许本地 fallback。
+- Ticket 01–05、08 的状态改用允许词汇 `ready-for-human`，保留实现与验证证据。
+- Web 状态收敛到单一 `JOB_STATUS_META`，后端终态标签收敛到 `JOB_STATUS_LABELS`；未尝试 `extract_one` 的更大拆分。

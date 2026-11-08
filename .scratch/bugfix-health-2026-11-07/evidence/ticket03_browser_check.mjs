@@ -39,6 +39,10 @@ async page => {
       buttonText: document.querySelector('#goText').textContent,
       summary: document.querySelector('#resSummary').textContent,
       summaryClass: document.querySelector('#resSummary span')?.className || '',
+      resultBadge: document.querySelector('#resBody .video .t span')?.className || '',
+      resultLabel: document.querySelector('#resBody .video .t span')?.textContent || '',
+      messages: Array.from(document.querySelectorAll('#resBody .sub-msg'))
+        .map(node => node.textContent),
       files: Array.from(document.querySelectorAll('#resBody a.file'))
         .map(node => node.textContent),
       runMessage: document.querySelector('#runMsg').textContent,
@@ -65,6 +69,11 @@ async page => {
     fullPage: true,
   });
 
+  evidence.noSubtitle = await openScenario('no_subtitle');
+  evidence.asrEmpty = await openScenario('asr_empty');
+  evidence.asrError = await openScenario('asr_error');
+  evidence.error = await openScenario('error');
+
   evidence.loss404 = await openScenario('loss');
   await page.screenshot({
     path: '.scratch/bugfix-health-2026-11-07/evidence/ticket03-polling-loss.png',
@@ -76,5 +85,39 @@ async page => {
   evidence.consoleErrors = consoleErrors;
   evidence.failedRequests = failedRequests;
   evidence.responses = responses;
+
+  function expect(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+  expect(!evidence.success.buttonDisabled, 'success should restore the submit button');
+  expect(evidence.success.summaryClass === 'ok-badge', 'success summary badge');
+  expect(evidence.success.resultBadge === 'ok-badge', 'success result badge');
+  expect(evidence.partial.summaryClass === 'warn-badge', 'partial summary badge');
+  expect(evidence.partial.resultBadge === 'warn-badge', 'partial result badge');
+  expect(evidence.partial.files.length === 2, 'partial should retain both files');
+  expect(evidence.partialSingle.files.length === 1, 'single partial should retain its file');
+  expect(
+    evidence.noSubtitle.resultBadge === 'warn-badge' &&
+      evidence.noSubtitle.resultLabel === '未找到所选语言',
+    'no-subtitle result metadata',
+  );
+  expect(
+    evidence.asrEmpty.resultBadge === 'warn-badge' &&
+      evidence.asrEmpty.resultLabel === '未识别到文字',
+    'empty-ASR result metadata',
+  );
+  expect(
+    evidence.asrError.resultBadge === 'err-badge' &&
+      evidence.asrError.messages.some(message => message.includes('mock ASR failure')),
+    'ASR-error result metadata',
+  );
+  expect(
+    evidence.error.resultBadge === 'err-badge' &&
+      evidence.error.messages.some(message => message.includes('mock 作业失败')),
+    'job-error result metadata',
+  );
+  expect(evidence.loss404.percentText === '已停止', '404 should stop polling');
+  expect(evidence.invalidJson.percentText === '已停止', 'invalid JSON should stop polling');
+  expect(evidence.networkExhausted.percentText === '已停止', 'network retries should stop polling');
   return evidence;
 }

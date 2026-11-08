@@ -63,6 +63,44 @@ def _job(job_id: str) -> dict:
         }]
         status = "partial"
         label = "部分完成，已保留成功产物"
+    elif job_id == "no_subtitle":
+        results = [{
+            "url": "https://www.bilibili.com/video/BV1nosubtitle/",
+            "status": "no_subtitle", "title": "无字幕旅程", "owner": "UP",
+            "duration": 60, "pages_total": 1, "tracks": 0,
+            "files": [], "no_subtitle_pages": [1],
+            "message": "已成功检查字幕轨，但没有找到所选语言。",
+        }]
+        status = "no_subtitle"
+        label = "未找到可导出的字幕"
+    elif job_id == "asr_empty":
+        results = [{
+            "url": "https://www.bilibili.com/video/BV1asrempty/",
+            "status": "asr_empty", "title": "空转写旅程", "owner": "UP",
+            "duration": 60, "pages_total": 1, "tracks": 0,
+            "files": [],
+            "message": "本地 ASR 已执行，但没有识别到可导出的文字。",
+        }]
+        status = "asr_empty"
+        label = "本地转写未识别到文字"
+    elif job_id == "asr_error":
+        results = [{
+            "url": "https://www.bilibili.com/video/BV1asrerror/",
+            "status": "asr_error", "title": "转写失败旅程", "owner": "UP",
+            "duration": 60, "pages_total": 1, "tracks": 0,
+            "files": [], "asr_errors": ["P1: mock ASR failure"],
+        }]
+        status = "asr_error"
+        label = "本地转写失败"
+    elif job_id == "error":
+        results = [{
+            "url": "https://www.bilibili.com/video/BV1joberror/",
+            "status": "error", "title": "作业失败旅程", "owner": "UP",
+            "duration": 60, "pages_total": 1, "tracks": 0,
+            "files": [], "message": "mock 作业失败",
+        }]
+        status = "error"
+        label = "作业失败"
     else:
         raise KeyError(job_id)
     return {

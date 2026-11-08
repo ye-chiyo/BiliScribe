@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from biliscribe.asr import Segment
+from biliscribe.exports import write_asr_exports
 from biliscribe.service import extract_one
 
 
@@ -268,6 +269,41 @@ def test_mcp_direct_response_and_optional_export_share_provenance(
     assert exported_again["provenance"] == provenance
 
 
+def test_mcp_long_source_filename_keeps_asr_suffix(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    from biliscribe import mcp_server
+
+    source = tmp_path / (("long-meeting-name-" * 6) + ".mp3")
+    source.write_bytes(b"fixture audio")
+
+    class McpEngine:
+        model_id = "long-name-model"
+        requested_device = "auto"
+        device = "cpu"
+
+        def transcribe(self, *args, **kwargs):
+            return [Segment(1.0, 2.0, "长文件名 MCP 转写")]
+
+    monkeypatch.setattr(mcp_server, "ASR_ENABLED", True)
+    monkeypatch.setattr(mcp_server, "_audio_path", lambda value: source)
+    monkeypatch.setattr(mcp_server, "_probe_duration", lambda value: 42.0)
+    monkeypatch.setattr(mcp_server, "_to_wav", lambda value, target: None)
+    monkeypatch.setattr(mcp_server, "_get_engine", McpEngine)
+    monkeypatch.setenv("BILISCRIBE_MCP_OUTPUT_DIR", str(tmp_path / "output"))
+
+    response = asyncio.run(mcp_server.mcp.call_tool(
+        "transcribe_local_audio",
+        {"audio_path": str(source), "output_format": "srt"},
+    ))
+    payload = json.loads(response[0].text)
+    artifact = payload["artifacts"][0]
+
+    assert Path(artifact["path"]).name.endswith(".asr.srt")
+    assert Path(artifact["provenance_path"]).name.endswith(
+        ".asr.srt.provenance.json"
+    )
+
+
 def test_all_five_formats_use_the_appropriate_provenance_carrier(tmp_path):
     result = run_bilibili_asr(tmp_path, ["srt", "vtt", "txt", "json", "md"])
     track = result["track_results"][0]
@@ -294,6 +330,33 @@ def test_all_five_formats_use_the_appropriate_provenance_carrier(tmp_path):
     assert json.loads(
         Path(by_format["json"]["path"]).read_text(encoding="utf-8")
     )["provenance"] == track["provenance"]
+
+
+def test_long_asr_stem_keeps_suffix_and_collision_safe_companion(tmp_path):
+    long_stem = ("very-long-source-name-" * 6) + ".asr"
+    provenance = {
+        "schema": "biliscribe.asr-provenance",
+        "schema_version": 1,
+        "kind": "machine_transcription",
+    }
+    body = [{"from": 1.0, "to": 2.0, "content": "长文件名转写"}]
+
+    artifacts = write_asr_exports(
+        tmp_path,
+        long_stem,
+        ["srt", "json"],
+        body,
+        {"title": "long"},
+        provenance,
+    )
+
+    by_format = {artifact["format"]: artifact for artifact in artifacts}
+    srt_name = Path(by_format["srt"]["path"]).name
+    json_name = Path(by_format["json"]["path"]).name
+    companion_name = Path(by_format["srt"]["provenance_path"]).name
+    assert srt_name.endswith(".asr.srt")
+    assert json_name.endswith(".asr.json")
+    assert companion_name == f"{srt_name}.provenance.json"
 
 
 def test_non_asr_exports_keep_their_existing_shape_and_have_no_companions(
