@@ -93,6 +93,25 @@ def _pick_tracks(tracks: list[dict], langs: list[str]) -> list[dict]:
     return picked
 
 
+def _aggregate_job_outcome(results: list[dict]) -> tuple[str, str]:
+    """Map child extraction results to one terminal job status and label."""
+    if not results:
+        return "error", "作业未产生任何结果"
+    if all(result.get("status") == "ok" for result in results):
+        return "done", "全部完成"
+    if any(result.get("files") for result in results):
+        return "partial", "部分完成，已保留成功产物"
+
+    statuses = {result.get("status") for result in results}
+    if statuses == {"no_subtitle"}:
+        return "no_subtitle", "未找到可导出的字幕"
+    if statuses == {"asr_empty"}:
+        return "asr_empty", "本地转写未识别到文字"
+    if "asr_error" in statuses:
+        return "asr_error", "本地转写失败"
+    return "error", "作业失败"
+
+
 def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 pages_spec: str, langs: list[str], out_dir: Path,
                 log, *, asr_engine: AsrEngine | None = None,
@@ -136,7 +155,8 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
               "track_errors": [],
               "no_subtitle_pages": [], "subtitle_absent_pages": [],
               "subtitle_mismatch_pages": [],
-              "empty_body_pages": [], "asr_errors": [], "sources": [], "status": "ok"}
+              "empty_body_pages": [], "asr_empty_pages": [],
+              "asr_errors": [], "sources": [], "status": "ok"}
     multi = total > 1
     # 目录/文件名带 bvid, 避免同名视频互相覆盖
     title_part = subs_mod.safe_filename(info["title"], 60)
@@ -185,8 +205,10 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             track_exceptions.append(track_lookup_error)
             log(f"  {label}: 字幕轨检查失败: {track_lookup_error}")
         elif force_asr or not all_tracks:
-            result["subtitle_absent_pages"].append(pno)
+            if not force_asr:
+                result["subtitle_absent_pages"].append(pno)
             page_written = False
+            page_asr_empty = False
             if asr_engine is not None and audio_source is not None:
                 try:
                     log(f"  {label}: 未发现可用字幕，开始下载音频并准备本地转写")
@@ -250,6 +272,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                         page_written = True
                         log(f"  {label} [机器转写] {len(body)} 条 -> {', '.join(valid_fmts)}")
                     else:
+                        page_asr_empty = True
                         log(f"  {label}: ASR 未检测到语音")
                 except Exception as exc:
                     message = f"P{pno}: {exc}"
@@ -258,7 +281,10 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             else:
                 log(f"  {label}: 没有字幕轨道")
             if not page_written:
-                result["no_subtitle_pages"].append(pno)
+                if force_asr and page_asr_empty:
+                    result["asr_empty_pages"].append(pno)
+                else:
+                    result["no_subtitle_pages"].append(pno)
         elif not tracks:
             log(f"  {label}: 有字幕轨道，但没有所选语言")
             result["no_subtitle_pages"].append(pno)
@@ -381,6 +407,17 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             result["message"] = "部分字幕轨提取失败，已保留成功产物。"
     elif result["asr_errors"]:
         result["status"] = "partial" if result["files"] else "asr_error"
+    elif result["asr_empty_pages"]:
+        result["status"] = "partial" if result["files"] else "asr_empty"
+        result["reason"] = "asr_empty"
+        result["message"] = "本地 ASR 已执行，但没有识别到可导出的文字。"
+    elif result["files"] and (
+            result["no_subtitle_pages"]
+            or result["empty_body_pages"]
+            or result["subtitle_mismatch_pages"]):
+        result["status"] = "partial"
+        result["reason"] = "partial_pages"
+        result["message"] = "部分分P未找到可导出的字幕，已保留成功产物。"
     elif not result["files"]:
         result["status"] = "no_subtitle"
         if result["empty_body_pages"]:
@@ -574,8 +611,14 @@ class JobManager:
                             job, (i + 1) / len(urls), "error",
                             f"第 {i + 1} 个链接处理异常", False,
                         )
-            self._finish_job(job, "done", "done", "全部完成")
-            self._log(job, "全部完成, 文件保存在: " + job["out_dir"])
+            status, label = _aggregate_job_outcome(job["results"])
+            self._finish_job(job, status, status, label)
+            if status == "done":
+                self._log(job, "全部完成, 文件保存在: " + job["out_dir"])
+            elif status == "partial":
+                self._log(job, "部分完成, 成功文件保存在: " + job["out_dir"])
+            else:
+                self._log(job, f"作业结束: {label}")
         except Exception as e:
             self._finish_job(job, "error", "error", f"作业失败: {e}")
             self._log(job, f"作业失败: {e}")

@@ -161,6 +161,51 @@ def test_web_rejects_invalid_formats_before_login_check(monkeypatch):
     assert response.json()["error"] == "invalid_format"
 
 
+def test_web_job_status_exposes_partial_outcome(monkeypatch):
+    from fastapi.testclient import TestClient
+    import biliscribe.web.server as server
+
+    class FakeJobs:
+        def get(self, job_id):
+            return {
+                "id": job_id, "status": "partial",
+                "logs": ["已保留成功产物"],
+                "results": [{
+                    "status": "partial", "files": ["ok.md"],
+                    "message": "部分字幕轨提取失败，已保留成功产物。",
+                }],
+                "percent": 100, "out_dir": "C:/output",
+                "stage": "partial",
+                "stage_label": "部分完成，已保留成功产物",
+                "progress_mode": "stopped",
+                "created_at": 1, "started_at": 1, "updated_at": 2,
+                "finished_at": 2, "elapsed_seconds": 1,
+            }
+
+    monkeypatch.setattr(server, "JobManager", lambda: FakeJobs())
+    response = TestClient(server.create_app()).get("/api/jobs/mock")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "partial"
+    assert payload["stage"] == "partial"
+    assert payload["results"][0]["files"] == ["ok.md"]
+
+
+def test_web_index_describes_local_asr_boundary():
+    from fastapi.testclient import TestClient
+    import biliscribe.web.server as server
+
+    response = TestClient(server.create_app()).get("/")
+
+    assert response.status_code == 200
+    text = response.text
+    assert "优先提取视频已有的 CC / AI 字幕" in text
+    assert "成功确认无字幕轨且已启用" in text
+    assert "需可选依赖的本地 ASR" in text
+    assert "云端服务仍只提取已有字幕" in text
+
+
 def test_cli_rejects_invalid_formats_before_login_check(monkeypatch, capsys):
     import biliscribe.cli as cli
 
@@ -399,6 +444,48 @@ def test_extract_keeps_previous_page_when_later_track_discovery_fails(tmp_path):
     assert result["track_results"][0]["page"] == 1
     assert result["track_errors"][0]["page"] == 2
     assert result["track_errors"][0]["reason"] == "network_error"
+
+
+def test_extract_marks_partial_when_one_page_has_no_subtitle(tmp_path):
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                "owner": "UP",
+                "pages": [
+                    {"page": 1, "cid": 101, "part": "第一段"},
+                    {"page": 2, "cid": 102, "part": "第二段"},
+                ],
+            }
+
+        def get_subtitle_list(self, bvid, aid, cid, **kwargs):
+            if cid == 102:
+                return []
+            return [{
+                "lan": "ai-zh", "lan_doc": "中文",
+                "subtitle_url": "https://example.com/page-one",
+            }]
+
+        def fetch_subtitle(self, url, bvid):
+            return [{"from": 1, "to": 2, "content": "第一段正文"}]
+
+        def polite_sleep(self):
+            pass
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        ["txt"], "all", ["zh"], tmp_path, lambda message: None,
+    )
+
+    assert result["status"] == "partial"
+    assert result["no_subtitle_pages"] == [2]
+    assert result["subtitle_absent_pages"] == [2]
+    assert result["message"] == "部分分P未找到可导出的字幕，已保留成功产物。"
+    assert len(result["files"]) == 1
+    assert Path(result["files"][0]).read_text(encoding="utf-8") == "第一段正文"
 
 
 def test_repeated_subtitle_export_does_not_replace_existing_file(tmp_path):
@@ -664,6 +751,82 @@ def test_extract_asr_failure_is_recorded_per_page(tmp_path):
     assert "P1: mock failure" in result["asr_errors"]
 
 
+def test_force_asr_empty_result_is_not_subtitle_absence(tmp_path):
+    class Engine:
+        model_id = "mock"
+
+        def transcribe(self, *args, **kwargs):
+            return []
+
+    class Source:
+        @contextmanager
+        def open_audio(self, **kwargs):
+            yield tmp_path / "mock.wav"
+
+    class Client:
+        def resolve(self, url): return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                "owner": "UP",
+                "pages": [{"page": 1, "cid": 101, "part": "正片"}],
+            }
+
+        def get_subtitle_list(self, *args, **kwargs):
+            raise AssertionError("force ASR 不应查询字幕轨")
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/", ["txt"],
+        "all", ["zh"], tmp_path, lambda msg: None,
+        asr_engine=Engine(), audio_source=Source(), force_asr=True,
+    )
+
+    assert result["status"] == "asr_empty"
+    assert result["reason"] == "asr_empty"
+    assert result["asr_empty_pages"] == [1]
+    assert result["subtitle_absent_pages"] == []
+    assert result["files"] == []
+
+
+def test_fallback_asr_empty_keeps_confirmed_subtitle_absence(tmp_path):
+    class Engine:
+        model_id = "mock"
+
+        def transcribe(self, *args, **kwargs):
+            return []
+
+    class Source:
+        @contextmanager
+        def open_audio(self, **kwargs):
+            yield tmp_path / "mock.wav"
+
+    class Client:
+        def resolve(self, url): return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                "owner": "UP",
+                "pages": [{"page": 1, "cid": 101, "part": "正片"}],
+            }
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return []
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/", ["txt"],
+        "all", ["zh"], tmp_path, lambda msg: None,
+        asr_engine=Engine(), audio_source=Source(), force_asr=False,
+    )
+
+    assert result["status"] == "no_subtitle"
+    assert result["reason"] == "subtitle_absent"
+    assert result["subtitle_absent_pages"] == [1]
+    assert result["no_subtitle_pages"] == [1]
+    assert result["asr_empty_pages"] == []
+
+
 def test_extract_reports_monotonic_asr_progress(tmp_path):
     class Engine:
         model_id = "mock"
@@ -786,6 +949,86 @@ def test_job_manager_exposes_fractional_progress_before_link_finishes(
     assert final["status"] == "done"
     assert final["percent"] == 100
     assert final["stage"] == "done"
+
+
+def test_job_manager_marks_mixed_child_outcomes_partial(tmp_path, monkeypatch):
+    import biliscribe.service as service
+
+    class Client:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def nav(self):
+            return {"isLogin": True, "uname": "tester"}
+
+    monkeypatch.setattr(service, "get_client", lambda: Client())
+    mgr = JobManager()
+    mgr._ensure_worker = lambda: None
+    job_id = mgr.create(
+        "\n".join([
+            "https://www.bilibili.com/video/BV11gYd6UEPv/",
+            "https://www.bilibili.com/video/BV1xx411c7mD/",
+        ]),
+        out_dir=str(tmp_path),
+    )
+    child_results = iter([
+        {"status": "ok", "files": ["ok.txt"], "tracks": 1},
+        {"status": "partial", "files": ["partial.txt"], "tracks": 1,
+         "message": "部分字幕轨提取失败，已保留成功产物。"},
+    ])
+
+    def fake_extract(client, url, fmts, pages, langs, out, log, **kwargs):
+        return next(child_results)
+
+    monkeypatch.setattr(service, "extract_one", fake_extract)
+    mgr._run(*mgr._q.get_nowait())
+
+    final = mgr.get(job_id)
+    assert final["status"] == "partial"
+    assert final["stage"] == "partial"
+    assert final["stage_label"] == "部分完成，已保留成功产物"
+    assert final["progress_mode"] == "stopped"
+    assert [result["status"] for result in final["results"]] == ["ok", "partial"]
+    assert final["results"][1]["files"] == ["partial.txt"]
+    assert final["finished_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("child_status", "expected_job_status"),
+    [
+        ("no_subtitle", "no_subtitle"),
+        ("asr_empty", "asr_empty"),
+        ("asr_error", "asr_error"),
+        ("error", "error"),
+    ],
+)
+def test_job_manager_preserves_no_usable_result_category(
+        tmp_path, monkeypatch, child_status, expected_job_status):
+    import biliscribe.service as service
+
+    class Client:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def nav(self):
+            return {"isLogin": True, "uname": "tester"}
+
+    monkeypatch.setattr(service, "get_client", lambda: Client())
+
+    def fake_extract(*args, **kwargs):
+        return {"status": child_status, "files": []}
+
+    monkeypatch.setattr(service, "extract_one", fake_extract)
+    mgr = JobManager()
+    mgr._ensure_worker = lambda: None
+    job_id = mgr.create(
+        "https://www.bilibili.com/video/BV11gYd6UEPv/",
+        out_dir=str(tmp_path),
+    )
+    mgr._run(*mgr._q.get_nowait())
+
+    final = mgr.get(job_id)
+    assert final["status"] == expected_job_status
+    assert final["progress_mode"] == "stopped"
+    assert final["results"][0]["status"] == child_status
 
 
 def test_language_filter_does_not_trigger_asr_when_other_track_exists(tmp_path):
