@@ -86,6 +86,13 @@ CLI 仍需显式传入 `--asr local` 且设置 `BILISCRIBE_ASR_ENABLED=true`；M
 ## 输出文件与命名
 
 - 默认输出到项目下的 `output/` 目录
+- 本地 Web 的 `out_dir` 默认只接受项目 `output/`；确有合法自定义根时，可在启动服务前设置 `BILISCRIBE_WEB_ALLOWED_ROOTS`，例如 PowerShell：
+
+  ```powershell
+  $env:BILISCRIBE_WEB_ALLOWED_ROOTS = 'D:\字幕输出;E:\共享输出'
+  ```
+
+  该变量使用主机路径列表分隔符（Windows 为 `;`，其他系统遵循 `os.pathsep`，通常为 `:`），建议每项填写绝对路径。默认 `output/` 始终保留；自定义根是附加授权。Web 创建任务和 `/api/download` 共用这组根，并在解析 `..`、前缀相似路径和符号链接/junction 后验证目标仍位于允许根内。该配置仅作用于本地 Web，不改变 CLI、MCP 或云端输出策略。
 - 单 P 视频：`{视频标题}_{BV号}.{语言}.{格式}`，例如 `堵桥来_BV11gYd6UEPv.ai-zh.srt`
   （文件名带 BV 号，不同视频同名标题也不会互相覆盖）
 - 多 P 视频：自动建立 `{标题}_{BV号}/` 子文件夹，文件名为 `P{序号}-{分P标题}.{语言}.{格式}`
