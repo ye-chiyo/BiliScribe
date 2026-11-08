@@ -17,7 +17,10 @@ from . import subtitles as subs_mod
 from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
+from .exports import write_asr_exports
+from .provenance import local_audio_asr_provenance
 from .service import extract_one
+from .subtitles import normalize_formats
 
 MAX_AUDIO_MB = int(os.environ.get("BILISCRIBE_ASR_MAX_AUDIO_MB", "512"))
 MAX_AUDIO_SECONDS = int(os.environ.get("BILISCRIBE_ASR_MAX_DURATION_SECONDS", "7200"))
@@ -120,22 +123,6 @@ def _asr_importable() -> bool:
         return False
 
 
-def _write_export(output_dir: Path, source_stem: str, fmt: str,
-                  content: str, encoding: str) -> Path:
-    """Create an export without replacing a previous transcription."""
-    safe_stem = subs_mod.safe_filename(source_stem)
-    index = 1
-    while True:
-        suffix = "" if index == 1 else f" ({index})"
-        target = output_dir / f"{safe_stem}.asr{suffix}.{fmt}"
-        try:
-            with target.open("x", encoding=encoding, newline="") as stream:
-                stream.write(content)
-            return target
-        except FileExistsError:
-            index += 1
-
-
 @mcp.tool()
 def extract_subtitles(url: str, formats: list[str] | None = None,
                       pages: str = "all", languages: list[str] | None = None,
@@ -144,6 +131,7 @@ def extract_subtitles(url: str, formats: list[str] | None = None,
 
     This tool does not download video audio or invoke ASR when subtitles are absent.
     """
+    selected_formats = normalize_formats(formats if formats is not None else ["md"])
     if not load_credentials():
         raise RuntimeError("未登录；请先运行 python -m biliscribe login")
     out = Path(output_dir).expanduser().resolve() if output_dir else OUTPUT_DIR.resolve()
@@ -153,14 +141,21 @@ def extract_subtitles(url: str, formats: list[str] | None = None,
         status = client.nav()
         if status.get("isLogin") is False:
             raise RuntimeError("B 站登录凭证已失效")
-        result = extract_one(client, url, formats or ["md"], pages,
-                             languages or ["zh"], out, logs.append)
+        try:
+            result = extract_one(client, url, selected_formats, pages,
+                                 languages or ["zh"], out, logs.append)
+        except BiliError as e:
+            raise RuntimeError(f"{e.reason}: {e.message}") from None
     return {"result": result, "logs": logs}
 
 
 @mcp.tool()
 def transcribe_local_audio(audio_path: str, output_format: str | None = None) -> dict:
     """Transcribe a local audio file; returns sentence segments and optional export path."""
+    export_format = (
+        normalize_formats([output_format])[0]
+        if output_format is not None else None
+    )
     if not ASR_ENABLED:
         raise RuntimeError("本地 ASR 未启用；设置 BILISCRIBE_ASR_ENABLED=true 后重启 MCP")
     source = _audio_path(audio_path)
@@ -174,25 +169,35 @@ def transcribe_local_audio(audio_path: str, output_format: str | None = None) ->
             segments = engine.transcribe(wav_path, language="zh")
     body = segments_to_body(segments)
     export_path = None
-    if output_format:
-        fmt = output_format.lower().strip()
-        if fmt not in subs_mod.CONVERTERS:
-            raise ValueError("output_format 须为 srt、vtt、txt、json 或 md")
+    provenance_path = None
+    artifacts = []
+    timestamp_source = (
+        segments[0].timestamp_source if segments else "paraformer_sentence_info"
+    )
+    provenance = local_audio_asr_provenance(
+        audio_path=source,
+        engine=engine,
+        timestamp_source=timestamp_source,
+    )
+    if export_format:
+        fmt = export_format
         output_dir = Path(os.environ.get("BILISCRIBE_MCP_OUTPUT_DIR", OUTPUT_DIR)).expanduser()
         output_dir.mkdir(parents=True, exist_ok=True)
         output_dir = output_dir.resolve()
-        meta = {"title": source.stem, "subtitle_source": "asr",
-                "asr_model": engine.model_id, "asr_device": engine.device or ASR_DEVICE,
-                "asr_timestamp_source": "paraformer_sentence_info"}
-        encoding = "utf-8-sig" if fmt == "srt" else "utf-8"
-        target = _write_export(output_dir, source.stem, fmt,
-                               subs_mod.render(fmt, body, meta), encoding)
-        export_path = str(target)
+        meta = {"title": source.stem, "lan_doc": "机器转写（普通话）"}
+        stem = f"{subs_mod.safe_filename(source.stem)}.asr"
+        artifacts = write_asr_exports(
+            output_dir, stem, [fmt], body, meta, provenance,
+        )
+        export_path = artifacts[0]["path"]
+        provenance_path = artifacts[0]["provenance_path"]
     return {
         "audio_path": str(source), "duration_seconds": duration,
         "source": "asr", "model_id": engine.model_id,
         "device": engine.device or ASR_DEVICE,
-        "segments": body, "output_path": export_path,
+        "segments": body, "provenance": provenance,
+        "output_path": export_path, "provenance_path": provenance_path,
+        "artifacts": artifacts,
     }
 
 

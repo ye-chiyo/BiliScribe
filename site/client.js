@@ -3,7 +3,9 @@
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g,
     char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-  const state = { logged: false, uname: '', offline: false };
+  const state = {
+    logged: false, uname: '', offline: false, authRequired: false, statusUnknown: false,
+  };
   const downloads = [];
   let langMode = 'zh';
   let pollTimer = null;
@@ -23,10 +25,19 @@
       $('acctChip').onclick = openLogin;
       $('acctInfo').innerHTML = `当前登录 <b>${esc(state.uname)}</b>。云端会话保留 30 天，之后请重新扫码。`;
       $('reloginText').textContent = '重新扫码登录';
+    } else if (state.authRequired) {
+      area.innerHTML = '<button class="login-top" id="loginTopBtn">登录已失效，重新扫码</button>';
+      $('loginTopBtn').onclick = openLogin;
+      $('acctInfo').textContent = 'B站登录已失效或已退出，请重新扫码登录后继续提取。';
+      $('reloginText').textContent = '重新扫码登录';
     } else if (state.offline) {
       area.innerHTML = '<span class="pill warn"><span class="d"></span><span>登录状态暂时无法校验</span></span>';
-      $('acctInfo').textContent = 'B站接口暂时无法校验登录状态，请稍后刷新或重新扫码。';
-      $('reloginText').textContent = '重新扫码登录';
+      $('acctInfo').textContent = 'B站接口暂时不可达，当前云端会话未被清除；恢复网络后请刷新状态。';
+      $('reloginText').textContent = '刷新登录状态';
+    } else if (state.statusUnknown) {
+      area.innerHTML = '<span class="pill warn"><span class="d"></span><span>登录状态校验失败</span></span>';
+      $('acctInfo').textContent = 'B站返回了无法识别的状态，当前云端会话未被清除；请稍后刷新状态。';
+      $('reloginText').textContent = '刷新登录状态';
     } else {
       area.innerHTML = '<button class="login-top" id="loginTopBtn">扫码登录</button>';
       $('loginTopBtn').onclick = openLogin;
@@ -41,6 +52,8 @@
       const data = await response.json();
       state.logged = !!data.logged_in;
       state.offline = !!data.offline;
+      state.authRequired = data.state === 'auth_required' || data.reason === 'auth_required';
+      state.statusUnknown = data.state === 'unknown_error';
       state.uname = data.uname || '';
       renderAccount();
     } catch {
@@ -111,6 +124,11 @@
     startQr();
   }
 
+  function handleAccountAction() {
+    if (state.offline || state.statusUnknown) return loadStatus();
+    return openLogin();
+  }
+
   document.querySelectorAll('#fmtBox .tag').forEach(button => {
     button.onclick = () => {
       button.classList.toggle('on');
@@ -136,7 +154,7 @@
     $('urls').value = 'https://www.bilibili.com/video/BV11gYd6UEPv/';
     countUrls();
   };
-  $('reloginBtn').onclick = openLogin;
+  $('reloginBtn').onclick = handleAccountAction;
   $('loginCancel').onclick = closeLogin;
   $('loginMask').onclick = event => { if (event.target === $('loginMask')) closeLogin(); };
 

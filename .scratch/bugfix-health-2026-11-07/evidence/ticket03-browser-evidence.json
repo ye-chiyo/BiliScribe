@@ -1,0 +1,78 @@
+{
+  "date": "2026-11-08",
+  "success": {
+    "buttonDisabled": false,
+    "summary": "完成 · 1 条字幕轨 · 1 个文件",
+    "summaryClass": "ok-badge",
+    "resultBadge": "ok-badge",
+    "resultLabel": "成功",
+    "files": 1
+  },
+  "partialBatchAndMultiPage": {
+    "buttonDisabled": false,
+    "summary": "部分成功 · 0/2 个视频完全成功 · 2 个文件已保留",
+    "summaryClass": "warn-badge",
+    "resultBadge": "warn-badge",
+    "resultLabel": "部分完成",
+    "files": 2
+  },
+  "partialSingle": {
+    "buttonDisabled": false,
+    "summary": "部分成功 · 0/1 个视频完全成功 · 1 个文件已保留",
+    "summaryClass": "warn-badge",
+    "resultBadge": "warn-badge",
+    "resultLabel": "部分完成",
+    "files": 1
+  },
+  "noSubtitle": {
+    "buttonDisabled": false,
+    "resultBadge": "warn-badge",
+    "resultLabel": "未找到所选语言",
+    "message": "已成功检查字幕轨，但没有找到所选语言。"
+  },
+  "asrEmpty": {
+    "buttonDisabled": false,
+    "resultBadge": "warn-badge",
+    "resultLabel": "未识别到文字",
+    "message": "本地 ASR 已执行，但没有识别到可导出的文字。"
+  },
+  "asrError": {
+    "buttonDisabled": false,
+    "resultBadge": "err-badge",
+    "resultLabel": "转写失败",
+    "message": "本地 ASR 错误：P1: mock ASR failure"
+  },
+  "error": {
+    "buttonDisabled": false,
+    "resultBadge": "err-badge",
+    "resultLabel": "失败",
+    "message": "失败原因：mock 作业失败"
+  },
+  "loss404": {
+    "buttonDisabled": false,
+    "requestCount": 1,
+    "responseStatus": 404,
+    "percentText": "已停止",
+    "guidance": "任务记录已失效"
+  },
+  "invalidJson": {
+    "buttonDisabled": false,
+    "requestCount": 3,
+    "percentText": "已停止",
+    "guidance": "任务状态连接中断"
+  },
+  "networkExhausted": {
+    "buttonDisabled": false,
+    "requestCount": 3,
+    "failedRequests": 3,
+    "percentText": "已停止",
+    "guidance": "任务状态连接中断"
+  },
+  "console": {
+    "uncaughtJavaScriptErrors": 0,
+    "expectedResourceErrors": [
+      "explicit polling 404",
+      "three explicitly aborted offline requests"
+    ]
+  }
+}

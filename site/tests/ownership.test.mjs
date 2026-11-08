@@ -112,7 +112,7 @@ test('legacy opaque subtitle reports unverified instead of foreign ownership', a
 
 for (const [settings, reason] of [
   [{ modern: new Uint8Array([10, 128]) }, 'subtitle_parse_error'],
-  [{ modernStatus: 503 }, 'network_error'],
+  [{ modernStatus: 503 }, 'upstream_api_error'],
   [{ modernStatus: 401 }, 'auth_required'],
   [{ modernStatus: 429 }, 'rate_limited'],
   [{ legacyCode: -101 }, 'auth_required'],
@@ -221,6 +221,89 @@ test('repeat extraction reuses source-bound opaque metadata and body', async () 
   assert.equal(requests.filter(url => url.pathname === '/x/v2/subtitle/web/view').length, 1);
   assert.equal(requests.filter(url => url.hostname === 'aisubtitle.hdslb.com').length, 1);
   assert.match(results[1].files[0].content, /cached sample/);
+});
+
+test('subtitle cache does not cross authorization sessions', async () => {
+  const originalFetch = globalThis.fetch;
+  const timer = globalThis.setTimeout;
+  const bvid = 'BV11gYd6UEQw';
+  const aid = 117505221724659;
+  const cid = 43061546453;
+  const restrictedText = 'synthetic user one subtitle';
+  const bodySessions = [];
+  let currentUser = '';
+
+  globalThis.setTimeout = (callback, _delay, ...args) => timer(callback, 0, ...args);
+  globalThis.fetch = async (input, init = {}) => {
+    const parsed = new URL(String(input));
+    if (parsed.pathname.endsWith('/qrcode/generate')) return responseJson({ code: 0,
+      data: { qrcode_key: 'session-scope-qr', url: 'https://passport.bilibili.com/mock' } });
+    if (parsed.pathname.endsWith('/qrcode/poll')) return new Response(JSON.stringify({ code: 0,
+      data: { code: 0 } }), {
+      headers: [['set-cookie', `SESSDATA=${currentUser}; Path=/; HttpOnly`]],
+    });
+    if (parsed.pathname === '/x/web-interface/view') return responseJson({ code: 0, data: {
+      bvid, aid, title: 'Synthetic restricted video', owner: { name: 'UP', mid: 42 },
+      pages: [{ page: 1, cid, part: '正片' }], duration: 10,
+    } });
+    if (parsed.pathname === '/x/v2/subtitle/web/view') return new Response(new Uint8Array());
+    if (parsed.pathname === '/x/player/v2') return responseJson({ code: 0, data: {
+      subtitle: { subtitles: [{ lan: 'zh', lan_doc: '中文',
+        subtitle_url: `https://aisubtitle.hdslb.com/bfs/subtitle/prod/${aid}${cid}0123456789abcdef.json?auth_key=synthetic` }] },
+    } });
+    if (parsed.hostname === 'aisubtitle.hdslb.com') {
+      const cookie = new Headers(init.headers).get('cookie') || '';
+      const session = cookie.match(/(?:^|;\s*)SESSDATA=([^;]+)/)?.[1] || '';
+      bodySessions.push(session);
+      if (session !== 'user1') return new Response('forbidden', { status: 403 });
+      return responseJson({ body: [{ from: 0, to: 1, content: restrictedText }] });
+    }
+    if (parsed.pathname === '/x/frontend/finger/spi') return responseJson({ code: 0,
+      data: { b_3: 'synthetic-device3', b_4: 'synthetic-device4' } });
+    if (parsed.hostname === 'www.bilibili.com') return new Response('<html></html>');
+    throw new Error(`Unexpected external request: ${parsed.hostname}${parsed.pathname}`);
+  };
+
+  try {
+    const env = { BILI_COOKIE_KEY: randomBytes(32).toString('base64url') };
+    const loginAs = async user => {
+      currentUser = user;
+      await worker.fetch(request('/api/login/start', { method: 'POST', headers: { origin } }), env);
+      const polled = await worker.fetch(request('/api/login/poll', {
+        headers: { cookie: 'bs_qr=session-scope-qr' },
+      }), env);
+      return polled.headers.getSetCookie().find(value => value.startsWith('bs_auth='))
+        .split(';', 1)[0];
+    };
+    const extract = async cookie => {
+      const response = await worker.fetch(request('/api/extract', {
+        method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ urls: `https://www.bilibili.com/video/${bvid}/`, fmts: ['txt'] }),
+      }), env);
+      assert.equal(response.status, 200);
+      return (await response.json()).results[0];
+    };
+
+    const deniedBeforeCache = await extract(await loginAs('user2'));
+    assert.equal(deniedBeforeCache.status, 'error');
+    assert.ok(bodySessions.length > 0);
+    assert.ok(bodySessions.every(session => session === 'user2'));
+
+    const first = await extract(await loginAs('user1'));
+    assert.equal(first.status, 'ok');
+    assert.equal(first.files[0].content, restrictedText);
+    const bodyCallsAfterFirst = bodySessions.length;
+
+    const deniedAfterCache = await extract(await loginAs('user2'));
+    assert.equal(deniedAfterCache.status, 'error');
+    assert.deepEqual(deniedAfterCache.files, []);
+    assert.ok(bodySessions.length > bodyCallsAfterFirst,
+      'denied session reused another authorized session’s cached body');
+    assert.ok(bodySessions.slice(bodyCallsAfterFirst).every(session => session === 'user2'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = timer;
+  }
 });
 
 

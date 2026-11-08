@@ -235,12 +235,21 @@ class UnverifiedSubtitleError(BiliError):
                          reason="ownership_unverified")
 
 
+def _parse_subtitle_body(payload) -> list[dict]:
+    """Validate the downloadable subtitle JSON before it can reach cache/export."""
+    if not isinstance(payload, dict) or "body" not in payload:
+        raise ValueError("subtitle payload has no body")
+    from .subtitles import validate_subtitle_body
+    return validate_subtitle_body(payload["body"])
+
+
 def _request_failure_reason(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         if exc.response.status_code in (401, 403):
             return "auth_required"
         if exc.response.status_code == 429:
             return "rate_limited"
+        return "upstream_api_error"
     return "network_error" if isinstance(exc, httpx.HTTPError) else "subtitle_parse_error"
 
 
@@ -701,14 +710,16 @@ class BiliClient:
         cf = CACHE_DIR / f"{h}_body.json"
         if cacheable and _cache_fresh(cf):
             try:
-                cached = json.loads(cf.read_text(encoding="utf-8"))
+                cached = _parse_subtitle_body({
+                    "body": json.loads(cf.read_text(encoding="utf-8"))
+                })
                 if cached:
                     return cached
                 # 旧版本可能已经把临时空正文写入缓存; 读到后立即清除,
                 # 避免升级后仍被 24 小时空缓存锁死。
                 cf.unlink(missing_ok=True)
-            except (json.JSONDecodeError, OSError):
-                pass
+            except (json.JSONDecodeError, OSError, ValueError):
+                cf.unlink(missing_ok=True)
         # 注意: aisubtitle 字幕 JSON 没有 api.bilibili.com 的 {code,data} 包裹,
         # 不能走 _get_json, 需直接解析
         referer = f"https://www.bilibili.com/video/{bvid}"
@@ -726,7 +737,7 @@ class BiliClient:
                     raise BiliError(-1, "字幕正文访问失败，请刷新字幕后重试。",
                                     reason="subtitle_signature_expired")
                 r.raise_for_status()
-                body = r.json().get("body", []) or []
+                body = _parse_subtitle_body(r.json())
                 if body:
                     break
                 # 200 + 空正文可能是字幕 CDN 的临时空响应; 不把它缓存,

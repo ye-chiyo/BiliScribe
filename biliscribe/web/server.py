@@ -14,8 +14,40 @@ from ..api import BiliClient, QRLogin, cleanup_cache
 from ..auth import (OUTPUT_DIR, load_credentials, login_status,
                     save_credentials)
 from ..service import JobManager
+from ..subtitles import InvalidFormatError, normalize_formats
 
 STATIC_DIR = Path(__file__).parent / "static"
+ALLOWED_OUTPUT_ROOTS_ENV = "BILISCRIBE_WEB_ALLOWED_ROOTS"
+
+
+def _output_roots() -> tuple[Path, ...]:
+    configured = os.environ.get(ALLOWED_OUTPUT_ROOTS_ENV, "")
+    candidates = [OUTPUT_DIR, *configured.split(os.pathsep)]
+    roots = []
+    seen = set()
+    for candidate in candidates:
+        raw = str(candidate).strip()
+        if not raw:
+            continue
+        root = Path(raw).expanduser().resolve()
+        key = os.path.normcase(str(root))
+        if key not in seen:
+            roots.append(root)
+            seen.add(key)
+    return tuple(roots)
+
+
+def _is_within_roots(path: Path, roots: tuple[Path, ...]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def _resolve_output_directory(raw: str | None) -> Path:
+    if raw and ".." in Path(raw).parts:
+        raise ValueError("output directory contains parent traversal")
+    target = Path(raw).expanduser().resolve() if raw else OUTPUT_DIR.resolve()
+    if not _is_within_roots(target, _output_roots()):
+        raise ValueError("output directory is outside allowed roots")
+    return target
 
 
 class ExtractReq(BaseModel):
@@ -83,11 +115,27 @@ def create_app() -> FastAPI:
 
     @app.post("/api/extract")
     def extract(req: ExtractReq):
+        try:
+            formats = normalize_formats(req.fmts)
+        except InvalidFormatError as e:
+            return JSONResponse(
+                {"error": e.reason, "message": str(e)}, status_code=400,
+            )
+        try:
+            output_dir = _resolve_output_directory(req.out_dir)
+        except ValueError:
+            return JSONResponse(
+                {
+                    "error": "invalid_output_directory",
+                    "message": "输出目录必须位于允许的服务端根目录内。",
+                },
+                status_code=400,
+            )
         if not load_credentials():
             return JSONResponse({"error": "not_logged_in"}, status_code=401)
         try:
-            job_id = jobs.create(req.urls, fmts=req.fmts, pages_spec=req.pages,
-                                 langs=req.langs, out_dir=req.out_dir,
+            job_id = jobs.create(req.urls, fmts=formats, pages_spec=req.pages,
+                                 langs=req.langs, out_dir=str(output_dir),
                                  asr_enabled=req.asr_local,
                                  force_asr=req.asr_force)
         except ValueError as e:
@@ -107,9 +155,9 @@ def create_app() -> FastAPI:
 
     @app.get("/api/download")
     def download(path: str):
-        root = OUTPUT_DIR.resolve()
-        target = Path(path).resolve()
-        if root not in target.parents and target != root:
+        try:
+            target = _resolve_output_directory(path)
+        except ValueError:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         if not target.is_file():
             return JSONResponse({"error": "not_found"}, status_code=404)

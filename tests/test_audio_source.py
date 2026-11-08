@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from biliscribe.audio import BilibiliAudioSource
+from biliscribe.service import extract_one
 
 
 class FakeYDL:
@@ -105,6 +106,199 @@ def test_duration_limit_rejects_before_starting_download(tmp_path):
             pass
 
     assert calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_actual_download_duration_over_limit_is_rejected_before_transcode(
+        tmp_path, monkeypatch):
+    import biliscribe.audio as audio
+
+    class ActualDurationYDL(FakeYDL):
+        def extract_info(self, url, download):
+            self.calls.append((url, download, self.options))
+            target = Path(self.options["outtmpl"].replace("%(ext)s", "m4a"))
+            target.write_bytes(b"downloaded audio")
+            return {"id": "BV123_p1", "webpage_url": url, "duration": 31}
+
+    temp_dirs = []
+    subprocess_calls = []
+
+    def fake_ydl(options):
+        temp_dirs.append(Path(options["cookiefile"]).parent)
+        return ActualDurationYDL(options, [])
+
+    def fake_run(*args, **kwargs):
+        subprocess_calls.append((args, kwargs))
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    source = BilibiliAudioSource(
+        cookies={"SESSDATA": "secret"}, max_duration_seconds=30,
+        temp_dir=tmp_path, ydl_factory=fake_ydl,
+    )
+
+    with pytest.raises(
+            ValueError,
+            match=r"音频时长超过限制 30 秒（检测值 31\.0 秒）"):
+        with source.open_audio(
+                bvid="BV123", aid=456, page={"page": 1, "duration": 30}):
+            pass
+
+    assert subprocess_calls == []
+    assert len(temp_dirs) == 1
+    assert not temp_dirs[0].exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ffprobe_duration_over_limit_is_rejected_before_transcode(
+        tmp_path, monkeypatch):
+    import json
+    import biliscribe.audio as audio
+
+    class ReportedDurationYDL(FakeYDL):
+        def extract_info(self, url, download):
+            self.calls.append((url, download, self.options))
+            target = Path(self.options["outtmpl"].replace("%(ext)s", "m4a"))
+            target.write_bytes(b"downloaded audio")
+            return {"id": "BV123_p1", "webpage_url": url, "duration": 30}
+
+    calls = []
+    ffmpeg_calls = []
+
+    monkeypatch.setattr(audio.shutil, "which", lambda name: name)
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        if Path(command[0]).name == "ffprobe":
+            return audio.subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps(
+                    {"format": {"duration": "31.0"}}),
+                stderr="",
+            )
+        ffmpeg_calls.append((command, kwargs))
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    source = BilibiliAudioSource(
+        cookies={}, max_duration_seconds=30, temp_dir=tmp_path,
+        ydl_factory=lambda options: ReportedDurationYDL(options, []),
+    )
+
+    with pytest.raises(
+            ValueError,
+            match=r"音频时长超过限制 30 秒（检测值 31\.0 秒）"):
+        with source.open_audio(
+                bvid="BV123", aid=456, page={"page": 1, "duration": 30}):
+            pass
+
+    assert len(calls) == 1
+    assert Path(calls[0][0][0]).name == "ffprobe"
+    assert ffmpeg_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_extraction_never_transcodes_or_transcribes_over_limit_audio(
+        tmp_path, monkeypatch):
+    import biliscribe.audio as audio
+
+    class DurationOverYDL(FakeYDL):
+        def extract_info(self, url, download):
+            self.calls.append((url, download, self.options))
+            target = Path(self.options["outtmpl"].replace("%(ext)s", "m4a"))
+            target.write_bytes(b"downloaded audio")
+            return {"id": "BV11gYd6UEPv_p1", "webpage_url": url,
+                    "duration": 31}
+
+    class Engine:
+        model_id = "should-not-load"
+        device = "cpu"
+
+        def __init__(self):
+            self.calls = []
+
+        def transcribe(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+            raise AssertionError("超限音频不得进入转写")
+
+    class Client:
+        def resolve(self, url):
+            return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 456, "title": "测试",
+                "owner": "UP",
+                "pages": [{"page": 1, "cid": 789, "part": "正片",
+                           "duration": 30}],
+            }
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return []
+
+    temp_dirs = []
+    subprocess_calls = []
+    engine = Engine()
+
+    def fake_ydl(options):
+        temp_dirs.append(Path(options["cookiefile"]).parent)
+        return DurationOverYDL(options, [])
+
+    monkeypatch.setattr(
+        audio.subprocess, "run",
+        lambda *args, **kwargs: subprocess_calls.append((args, kwargs)),
+    )
+    source = BilibiliAudioSource(
+        cookies={"SESSDATA": "secret"}, max_duration_seconds=30,
+        temp_dir=tmp_path, ydl_factory=fake_ydl,
+    )
+
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/", ["txt"],
+        "all", ["zh"], tmp_path, lambda message: None,
+        asr_engine=engine, audio_source=source,
+    )
+
+    assert result["status"] == "asr_error"
+    assert any("音频时长超过限制 30 秒（检测值 31.0 秒）" in error
+               for error in result["asr_errors"])
+    assert engine.calls == []
+    assert subprocess_calls == []
+    assert len(temp_dirs) == 1
+    assert not temp_dirs[0].exists()
+
+
+def test_unknown_actual_duration_is_rejected_before_transcode(
+        tmp_path, monkeypatch):
+    import biliscribe.audio as audio
+
+    class UnknownDurationYDL(FakeYDL):
+        def extract_info(self, url, download):
+            self.calls.append((url, download, self.options))
+            target = Path(self.options["outtmpl"].replace("%(ext)s", "m4a"))
+            target.write_bytes(b"downloaded audio")
+            return {"id": "BV123_p1", "webpage_url": url}
+
+    subprocess_calls = []
+
+    monkeypatch.setattr(
+        audio.shutil, "which",
+        lambda name: "ffmpeg" if name == "ffmpeg" else None,
+    )
+    monkeypatch.setattr(
+        audio.subprocess, "run",
+        lambda *args, **kwargs: subprocess_calls.append((args, kwargs)),
+    )
+    source = BilibiliAudioSource(
+        cookies={}, max_duration_seconds=30, temp_dir=tmp_path,
+        ydl_factory=lambda options: UnknownDurationYDL(options, []),
+    )
+
+    with pytest.raises(
+            RuntimeError,
+            match="无法确认下载音频实际时长，拒绝转码"):
+        with source.open_audio(
+                bvid="BV123", aid=456, page={"page": 1, "duration": 30}):
+            pass
+
+    assert subprocess_calls == []
     assert list(tmp_path.iterdir()) == []
 
 

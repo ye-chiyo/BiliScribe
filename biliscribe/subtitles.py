@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]')
@@ -60,12 +61,16 @@ def to_txt(body: list[dict]) -> str:
                      if (text := str(seg.get("content", "")).strip()))
 
 
-def to_json(body: list[dict], meta: dict | None = None) -> str:
-    return json.dumps({"meta": meta or {}, "body": body},
-                      ensure_ascii=False, indent=2)
+def to_json(body: list[dict], meta: dict | None = None,
+            provenance: dict | None = None) -> str:
+    payload = {"meta": meta or {}, "body": body}
+    if provenance is not None:
+        payload["provenance"] = provenance
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def to_md(body: list[dict], meta: dict | None = None) -> str:
+def to_md(body: list[dict], meta: dict | None = None,
+          provenance: dict | None = None) -> str:
     meta = meta or {}
     lines = [f"# {meta.get('title', '字幕')}", ""]
     if meta.get("owner"):
@@ -74,6 +79,26 @@ def to_md(body: list[dict], meta: dict | None = None) -> str:
         lines.append(f"- 链接: https://www.bilibili.com/video/{meta['bvid']}")
     if meta.get("lan_doc"):
         lines.append(f"- 字幕语言: {meta['lan_doc']}")
+    if provenance:
+        source = provenance.get("source") or {}
+        if provenance.get("source_type") == "bilibili_audio":
+            source_detail = (
+                f"Bilibili 音频 {source.get('bvid', 'unknown')} "
+                f"P{source.get('page', '?')}"
+            )
+        else:
+            source_detail = f"本地音频 {source.get('filename', 'unknown')}"
+        lines.extend([
+            "- 内容类型: **机器转写（ASR）**",
+            f"- 转写标识: `{provenance.get('identifier', 'unknown')}`",
+            f"- 来源: {source_detail}",
+            f"- 模型: `{provenance.get('model_id', 'unknown')}`",
+            f"- 请求设备: `{provenance.get('requested_device', 'unknown')}`",
+            f"- 实际设备: `{provenance.get('actual_device', 'unknown')}`",
+            f"- 时间戳来源: `{provenance.get('timestamp_source', 'unknown')}`",
+            f"- 溯源格式: `{provenance.get('schema', 'unknown')}` "
+            f"v{provenance.get('schema_version', '?')}",
+        ])
     lines.append("")
     for seg in body:
         start, _, text = _seg(seg)
@@ -97,6 +122,64 @@ CONVERTERS = {
 }
 
 
-def render(fmt: str, body: list[dict], meta: dict | None = None) -> str:
+class InvalidFormatError(ValueError):
+    """A request-level format error safe to expose at every public entry point."""
+
+    reason = "invalid_format"
+
+    def __init__(self):
+        super().__init__(
+            "invalid_format: 格式须为非空列表，且只能包含 srt、vtt、txt、json 或 md"
+        )
+
+
+def normalize_formats(formats: list[str]) -> list[str]:
+    """Validate the full requested format set and return normalized unique names."""
+    if not isinstance(formats, (list, tuple)) or not formats:
+        raise InvalidFormatError()
+    normalized: list[str] = []
+    for value in formats:
+        if not isinstance(value, str):
+            raise InvalidFormatError()
+        fmt = value.strip().lower()
+        if fmt not in CONVERTERS:
+            raise InvalidFormatError()
+        if fmt not in normalized:
+            normalized.append(fmt)
+    return normalized
+
+
+def validate_subtitle_body(body) -> list[dict]:
+    """Validate present segment fields while preserving missing-field tolerance."""
+    if not isinstance(body, list) or any(not isinstance(segment, dict)
+                                         for segment in body):
+        raise ValueError("subtitle body must be a list of segment objects")
+    for segment in body:
+        for field in ("from", "to"):
+            if field in segment:
+                value = segment[field]
+                try:
+                    finite = math.isfinite(value)
+                except (OverflowError, TypeError):
+                    finite = False
+                if (isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not finite or value < 0):
+                    raise ValueError(
+                        f"subtitle segment {field} must be a finite non-negative number")
+        if "content" in segment and not isinstance(segment["content"], str):
+            raise ValueError("subtitle segment content must be a string")
+        if ("from" in segment and "to" in segment
+                and segment["to"] < segment["from"]):
+            raise ValueError("subtitle segment end time must not precede start time")
+    return body
+
+
+def render(fmt: str, body: list[dict], meta: dict | None = None,
+           provenance: dict | None = None) -> str:
     fn = CONVERTERS[fmt][0]
-    return fn(body, meta) if fmt in ("json", "md") else fn(body)
+    if fmt == "json":
+        return fn(body, meta, provenance)
+    if fmt == "md":
+        return fn(body, meta, provenance)
+    return fn(body)

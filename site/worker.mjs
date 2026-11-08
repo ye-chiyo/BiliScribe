@@ -11,6 +11,7 @@ const TRANSIENT_RETRIES = 2;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 500;
 const CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const EXPORT_FORMATS = new Set(['srt', 'vtt', 'txt', 'json', 'md']);
 const subtitleCache = new Map();
 let cacheBytes = 0;
 let biliRequestTail = Promise.resolve();
@@ -36,6 +37,14 @@ function bytesToBase64(bytes) {
   let result = '';
   for (const byte of bytes) result += String.fromCharCode(byte);
   return btoa(result).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+async function sessionCacheScope(cookies) {
+  const sessionCredential = cookies?.SESSDATA;
+  if (!sessionCredential) throw subtitleError('auth_required', '登录状态已失效，请重新登录。');
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(`biliscribe-subtitle-cache-v1\0${sessionCredential}`));
+  return bytesToBase64(new Uint8Array(digest));
 }
 
 function base64ToBytes(value) {
@@ -103,7 +112,8 @@ async function biliGet(url, cookies = {}, referer = ORIGIN, options = {}) {
       release();
       if (!response.ok && !(options.redirect === 'manual' && [301, 302, 303, 307, 308].includes(response.status)))
         throw Object.assign(subtitleError(response.status === 429 ? 'rate_limited'
-          : [401, 403].includes(response.status) ? 'auth_required' : 'network_error',
+          : response.status === 401 ? 'auth_required'
+            : 'upstream_api_error',
         `B站请求失败 (${response.status})`), { httpStatus: response.status });
       return response;
     } catch (error) {
@@ -163,13 +173,30 @@ async function loginPoll(request, env) {
 
 async function status(request, env) {
   const session = await unseal(readCookie(request, COOKIE_NAME), env);
-  if (!session?.cookies?.SESSDATA) return json({ logged_in: false, uname: '', expires: null });
+  if (!session?.cookies?.SESSDATA)
+    return json({ logged_in: false, state: 'logged_out', reason: 'not_logged_in',
+      uname: '', expires: null });
   try {
     const nav = await biliJson('https://api.bilibili.com/x/web-interface/nav', session.cookies);
-    return json({ logged_in: !!nav.isLogin, uname: nav.uname || '',
-      expires: Math.floor(session.savedAt / 1000) + 30 * 86400 });
+    if (nav.isLogin === false)
+      return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
+        uname: '', expires: null });
+    if (nav.isLogin === true)
+      return json({ logged_in: true, state: 'logged_in', reason: 'ok', uname: nav.uname || '',
+        expires: Math.floor(session.savedAt / 1000) + 30 * 86400 });
+    return json({ logged_in: false, state: 'unknown_error', reason: 'upstream_api_error',
+      uname: '', expires: null });
   } catch (error) {
-    return json({ logged_in: false, offline: true, uname: '', error: String(error.message || error) });
+    if (error.reason === 'auth_required')
+      return json({ logged_in: false, state: 'auth_required', reason: 'auth_required',
+        uname: '', expires: null });
+    if (error.reason === 'network_error')
+      return json({ logged_in: false, state: 'offline', reason: 'network_error', offline: true,
+        uname: '', expires: null });
+    const reason = ['rate_limited', 'subtitle_parse_error', 'upstream_api_error']
+      .includes(error.reason) ? error.reason : 'upstream_api_error';
+    return json({ logged_in: false, state: 'unknown_error', reason,
+      uname: '', expires: null });
   }
 }
 
@@ -208,6 +235,22 @@ function parsePages(spec, total, linkedPage) {
     for (let i = a; i <= Math.min(b, total); i++) pages.add(i);
   }
   return [...pages].filter(page => page > 0 && page <= total).sort((a, b) => a - b);
+}
+
+function normalizeFormats(value) {
+  const requested = value === undefined ? ['md'] : value;
+  if (!Array.isArray(requested) || !requested.length)
+    throw subtitleError('invalid_format', '格式须为非空列表，且只能包含 srt、vtt、txt、json 或 md。');
+  const formats = [];
+  for (const item of requested) {
+    if (typeof item !== 'string')
+      throw subtitleError('invalid_format', '格式须为非空列表，且只能包含 srt、vtt、txt、json 或 md。');
+    const format = item.trim().toLowerCase();
+    if (!EXPORT_FORMATS.has(format))
+      throw subtitleError('invalid_format', '格式须为非空列表，且只能包含 srt、vtt、txt、json 或 md。');
+    if (!formats.includes(format)) formats.push(format);
+  }
+  return formats;
 }
 
 function resourceId(url) {
@@ -349,6 +392,18 @@ function uniqueTracks(tracks) {
   });
 }
 
+async function trackFileIdentity(track) {
+  let resource;
+  try {
+    const url = new URL(normalizeSubtitleUrl(track.subtitle_url));
+    resource = [url.origin, url.pathname, track.lan ?? ''].join('\0');
+  } catch {
+    resource = [String(track.subtitle_url || '').split('?', 1)[0], track.lan ?? ''].join('\0');
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(resource));
+  return bytesToBase64(new Uint8Array(digest)).slice(0, 8);
+}
+
 function languageMatches(value, wanted) {
   const canonical = value => ({ cmn: 'zh', 'zh-cn': 'zh', 'zh-hans': 'zh',
     'zh-hant': 'zh' }[value] || value);
@@ -430,7 +485,10 @@ function validationFailure(reason) {
 function trackEnvelope(tracks, bvid, aid, cid) {
   return { version: SUBTITLE_POLICY_VERSION, bvid, aid, cid, entries: tracks.map(track => {
     const proof = trackApprovals.get(track);
-    return { track: { ...track }, source: proof.source, context: [proof.bvid, proof.aid, proof.cid], fingerprint: proof.fingerprint,
+    const safeUrl = new URL(normalizeSubtitleUrl(track.subtitle_url));
+    const cachedTrack = { ...track, subtitle_url: `${safeUrl.origin}${safeUrl.pathname}` };
+    return { track: cachedTrack, source: proof.source, context: [proof.bvid, proof.aid, proof.cid],
+      fingerprint: trackFingerprint(cachedTrack),
       approvedAt: proof.approvedAt };
   }) };
 }
@@ -456,7 +514,8 @@ function restoreTracks(cached, bvid, aid, cid, ownerMid) {
 
 async function subtitleTracks(bvid, aid, cid, cookies, ownerMid) {
   const referer = `https://www.bilibili.com/video/${bvid}`;
-  const cacheKey = `tracks:${bvid}:${aid}:${cid}`;
+  const cacheScope = await sessionCacheScope(cookies);
+  const cacheKey = `tracks:${cacheScope}:${bvid}:${aid}:${cid}`;
   const cached = cacheRead(cacheKey);
   const restored = restoreTracks(cached, bvid, aid, cid, ownerMid);
   if (restored.length) return restored;
@@ -507,7 +566,8 @@ async function subtitleTracks(bvid, aid, cid, cookies, ownerMid) {
 }
 
 async function refreshSubtitleTracks(bvid, aid, cid, cookies, ownerMid) {
-  cacheDelete(`tracks:${bvid}:${aid}:${cid}`);
+  const cacheScope = await sessionCacheScope(cookies);
+  cacheDelete(`tracks:${cacheScope}:${bvid}:${aid}:${cid}`);
   return subtitleTracks(bvid, aid, cid, cookies, ownerMid);
 }
 
@@ -525,12 +585,43 @@ async function primeSession(cookies, bvid) {
   }
 }
 
+function invalidSubtitleBody() {
+  throw subtitleError('subtitle_parse_error', '字幕正文格式无效，请稍后重试。');
+}
+
+function validateSubtitleBody(body) {
+  const isPlainObject = value => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  };
+  if (!Array.isArray(body) || !body.every(isPlainObject))
+    invalidSubtitleBody();
+  const isTime = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  for (const segment of body) {
+    if (Object.hasOwn(segment, 'from') && !isTime(segment.from))
+      invalidSubtitleBody();
+    if (Object.hasOwn(segment, 'to') && !isTime(segment.to))
+      invalidSubtitleBody();
+    if (Object.hasOwn(segment, 'content') && typeof segment.content !== 'string')
+      invalidSubtitleBody();
+    if (Object.hasOwn(segment, 'from') && Object.hasOwn(segment, 'to') &&
+        segment.to < segment.from)
+      invalidSubtitleBody();
+  }
+  return body;
+}
+
 async function subtitleBody(track, bvid, aid, cid, cookies, ownerMid) {
   validateTrack(track, bvid, aid, cid, ownerMid);
   const absolute = new URL(normalizeSubtitleUrl(track.subtitle_url));
-  const key = `body:${JSON.stringify([bvid, aid, cid, absolute.origin + absolute.pathname])}`;
+  const cacheScope = await sessionCacheScope(cookies);
+  const key = `body:${cacheScope}:${JSON.stringify([bvid, aid, cid, absolute.origin + absolute.pathname])}`;
   const cached = cacheRead(key);
-  if (cached) return cached;
+  if (cached) {
+    try { return validateSubtitleBody(cached); }
+    catch { cacheDelete(key); }
+  }
   let response;
   try {
     response = await biliGet(absolute.href, cookies, `https://www.bilibili.com/video/${bvid}`);
@@ -542,7 +633,7 @@ async function subtitleBody(track, bvid, aid, cid, cookies, ownerMid) {
   let data;
   try { data = await response.json(); }
   catch { throw subtitleError('subtitle_parse_error', '字幕正文解析失败，请稍后重试。'); }
-  const body = Array.isArray(data.body) ? data.body : [];
+  const body = validateSubtitleBody(data.body);
   validateTrack(track, bvid, aid, cid, ownerMid);
   if (body.length) cacheWrite(key, body);
   return body;
@@ -586,6 +677,18 @@ function render(format, body, meta) {
   throw new Error(`不支持的格式: ${format}`);
 }
 
+function trackErrorResult(page, track, error) {
+  return {
+    status: 'error',
+    page,
+    lan: track?.lan || 'unk',
+    lan_doc: track?.lan_doc || track?.lan || '未知',
+    reason: error.reason || 'subtitle_api_error',
+    message: String(error.message || error),
+    files: [],
+  };
+}
+
 async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
   const parsed = await resolveVideo(rawUrl);
   const query = parsed.bvid ? `bvid=${parsed.bvid}` : `aid=${parsed.aid}`;
@@ -597,50 +700,72 @@ async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
   const result = { url: rawUrl, bvid: info.bvid, title: info.title, owner: info.owner?.name || '',
     pic: info.pic || '', duration: info.duration || 0, pages_total: info.pages.length,
     pages_done: 0, tracks: 0, files: [], no_subtitle_pages: [], subtitle_absent_pages: [],
-    empty_body_pages: [], status: 'ok' };
+    empty_body_pages: [], track_errors: [], status: 'ok' };
+  let firstTrackError;
   for (const pageNumber of pages) {
     const page = info.pages.find(item => item.page === pageNumber);
-    let tracks = await subtitleTracks(info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
+    let tracks;
+    try {
+      tracks = await subtitleTracks(info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
+    } catch (error) {
+      result.track_errors.push(trackErrorResult(pageNumber, null, error));
+      firstTrackError ||= error;
+      continue;
+    }
     if (!tracks.length) result.subtitle_absent_pages.push(pageNumber);
     if (!langs.some(lang => String(lang).trim().toLowerCase() === 'all'))
       tracks = tracks.filter(track => languageMatches(track.lan, langs));
     if (!tracks.length) result.no_subtitle_pages.push(pageNumber);
+    const languageCounts = {};
+    for (const track of tracks) {
+      const language = String(track.lan || 'unk');
+      languageCounts[language] = (languageCounts[language] || 0) + 1;
+    }
     let pageHadEmptyBody = false;
     let refreshedTracks = null;
     for (let track of tracks) {
-      let body, signatureFailure;
-      try { body = await subtitleBody(track, info.bvid, info.aid, page.cid, cookies, info.owner?.mid); }
-      catch (error) {
-        if (error.reason !== 'subtitle_signature_expired' || refreshedTracks !== null) throw error;
-        signatureFailure = error;
-        body = [];
-      }
-      if (!body.length && refreshedTracks === null) {
-        const fresh = await refreshSubtitleTracks(info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
-        refreshedTracks = fresh.filter(candidate => candidate.lan === track.lan);
-        for (const candidate of refreshedTracks) {
-          body = await subtitleBody(candidate, info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
-          if (body.length) {
-            track = candidate;
-            break;
+      try {
+        let body, signatureFailure;
+        try {
+          body = await subtitleBody(track, info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
+        } catch (error) {
+          if (error.reason !== 'subtitle_signature_expired' || refreshedTracks !== null) throw error;
+          signatureFailure = error;
+          body = [];
+        }
+        if (!body.length && refreshedTracks === null) {
+          const fresh = await refreshSubtitleTracks(info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
+          refreshedTracks = fresh.filter(candidate => candidate.lan === track.lan);
+          for (const candidate of refreshedTracks) {
+            body = await subtitleBody(candidate, info.bvid, info.aid, page.cid, cookies, info.owner?.mid);
+            if (body.length) {
+              track = candidate;
+              break;
+            }
           }
         }
+        if (signatureFailure && !refreshedTracks?.length) throw signatureFailure;
+        if (!body.length) { pageHadEmptyBody = true; continue; }
+        const lan = track.lan || 'unk';
+        const meta = { title: info.title, owner: result.owner, bvid: info.bvid,
+          lan_doc: track.lan_doc || lan, page: pageNumber, part: page.part };
+        let stem = info.pages.length > 1
+          ? `P${String(pageNumber).padStart(2, '0')}-${safeName(page.part, 40)}.${lan}`
+          : `${safeName(info.title)}_${info.bvid}.${lan}`;
+        if ((languageCounts[String(lan)] || 0) > 1)
+          stem += `.track-${await trackFileIdentity(track)}`;
+        for (const format of fmts) result.files.push({ name: `${stem}.${format}`,
+          content: render(format, body, meta), format });
+        result.tracks++;
+      } catch (error) {
+        result.track_errors.push(trackErrorResult(pageNumber, track, error));
+        firstTrackError ||= error;
       }
-      if (signatureFailure && !refreshedTracks?.length) throw signatureFailure;
-      if (!body.length) { pageHadEmptyBody = true; continue; }
-      const lan = track.lan || 'unk';
-      const meta = { title: info.title, owner: result.owner, bvid: info.bvid,
-        lan_doc: track.lan_doc || lan, page: pageNumber, part: page.part };
-      const stem = info.pages.length > 1
-        ? `P${String(pageNumber).padStart(2, '0')}-${safeName(page.part, 40)}.${lan}`
-        : `${safeName(info.title)}_${info.bvid}.${lan}`;
-      for (const format of fmts) result.files.push({ name: `${stem}.${format}`,
-        content: render(format, body, meta), format });
-      result.tracks++;
     }
     if (tracks.length && pageHadEmptyBody) result.empty_body_pages.push(pageNumber);
     result.pages_done++;
   }
+  if (firstTrackError && !result.files.length) throw firstTrackError;
   if (!result.files.length) {
     result.status = 'no_subtitle';
     if (result.empty_body_pages.length) {
@@ -653,6 +778,10 @@ async function extractOne(rawUrl, fmts, pagesSpec, langs, cookies) {
       result.reason = 'subtitle_absent';
       result.message = '字幕接口未返回 CC/AI 字幕轨。';
     }
+  } else if (result.track_errors.length) {
+    result.status = 'partial';
+    result.reason = 'partial';
+    result.message = '部分字幕轨处理失败，已保留成功导出的文件。';
   }
   return result;
 }
@@ -661,11 +790,15 @@ async function extract(request, env) {
   const session = await unseal(readCookie(request, COOKIE_NAME), env);
   if (!session?.cookies?.SESSDATA) return json({ error: 'not_logged_in' }, 401);
   const input = await request.json();
+  let fmts;
+  try { fmts = normalizeFormats(input.fmts); }
+  catch (error) {
+    if (error.reason === 'invalid_format')
+      return json({ error: 'invalid_format', message: error.message }, 400);
+    throw error;
+  }
   const urls = String(input.urls || '').match(/https?:\/\/[^\s,，;；。！？!、）)】」』》"'’”…]+/g) || [];
   if (!urls.length || urls.length > MAX_URLS) return json({ error: `请输入 1–${MAX_URLS} 个 B站视频链接` }, 400);
-  const fmts = [...new Set(Array.isArray(input.fmts) ? input.fmts : ['md'])];
-  if (!fmts.length || fmts.some(fmt => !['srt', 'vtt', 'txt', 'json', 'md'].includes(fmt)))
-    return json({ error: '请选择有效的导出格式' }, 400);
   const langs = Array.isArray(input.langs) && input.langs.length ? input.langs : ['zh'];
   const results = [];
   for (const url of urls) {

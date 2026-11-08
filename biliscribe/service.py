@@ -6,6 +6,7 @@ import inspect
 import queue
 import os
 import re
+import hashlib
 import threading
 import time
 import traceback
@@ -16,11 +17,22 @@ from typing import Callable
 from . import subtitles as subs_mod
 from .asr import AsrEngine, AudioSource, ParaformerEngine, segments_to_body
 from .api import (BiliClient, BiliError, extract_urls,
-                  parse_video_url)
+                  parse_video_url, subtitle_resource_id)
 from .auth import OUTPUT_DIR, get_client
+from .exports import write_asr_exports, write_export
+from .provenance import bilibili_asr_provenance
 
 
 ProgressCallback = Callable[[float, str, str, bool], None]
+
+JOB_STATUS_LABELS = {
+    "done": "全部完成",
+    "partial": "部分完成，已保留成功产物",
+    "no_subtitle": "未找到可导出的字幕",
+    "asr_empty": "本地转写未识别到文字",
+    "asr_error": "本地转写失败",
+    "error": "作业失败",
+}
 
 
 def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
@@ -41,17 +53,14 @@ def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
     return engine.transcribe(audio_path, language="zh")
 
 
-def _write_asr_export(path: Path, content: str, encoding: str) -> Path:
-    index = 1
-    while True:
-        target = path if index == 1 else path.with_name(
-            f"{path.stem} ({index}){path.suffix}")
-        try:
-            with target.open("x", encoding=encoding, newline="") as stream:
-                stream.write(content)
-            return target
-        except FileExistsError:
-            index += 1
+def _validated_subtitle_body(body) -> list:
+    try:
+        return subs_mod.validate_subtitle_body(body)
+    except ValueError:
+        raise BiliError(
+            -1, "字幕正文格式无效，请稍后重试。",
+            reason="subtitle_parse_error",
+        ) from None
 
 
 def parse_pages_spec(spec: str, total: int) -> list[int]:
@@ -94,12 +103,34 @@ def _pick_tracks(tracks: list[dict], langs: list[str]) -> list[dict]:
     return picked
 
 
+def _aggregate_job_outcome(results: list[dict]) -> tuple[str, str]:
+    """Map child extraction results to one terminal job status and label."""
+    if not results:
+        return "error", "作业未产生任何结果"
+    if all(result.get("status") == "ok" for result in results):
+        status = "done"
+    elif any(result.get("files") for result in results):
+        status = "partial"
+    else:
+        statuses = {result.get("status") for result in results}
+        if statuses == {"no_subtitle"}:
+            status = "no_subtitle"
+        elif statuses == {"asr_empty"}:
+            status = "asr_empty"
+        elif "asr_error" in statuses:
+            status = "asr_error"
+        else:
+            status = "error"
+    return status, JOB_STATUS_LABELS[status]
+
+
 def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 pages_spec: str, langs: list[str], out_dir: Path,
                 log, *, asr_engine: AsrEngine | None = None,
                 audio_source: AudioSource | None = None,
                 force_asr: bool = False,
                 on_progress: ProgressCallback | None = None) -> dict:
+    fmts = subs_mod.normalize_formats(fmts)
     url = client.resolve(raw_url.strip())
     if on_progress:
         on_progress(0.0, "video_info", "正在读取视频信息", True)
@@ -132,9 +163,12 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
               "owner": info["owner"], "pic": info.get("pic", ""),
               "duration": info.get("duration", 0),
               "pages_total": total, "pages_done": 0, "tracks": 0,
-              "files": [], "no_subtitle_pages": [], "subtitle_absent_pages": [],
+              "files": [], "track_results": [],
+              "track_errors": [],
+              "no_subtitle_pages": [], "subtitle_absent_pages": [],
               "subtitle_mismatch_pages": [],
-              "empty_body_pages": [], "asr_errors": [], "sources": [], "status": "ok"}
+              "empty_body_pages": [], "asr_empty_pages": [],
+              "asr_errors": [], "sources": [], "status": "ok"}
     multi = total > 1
     # 目录/文件名带 bvid, 避免同名视频互相覆盖
     title_part = subs_mod.safe_filename(info["title"], 60)
@@ -145,6 +179,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
     video_dir.mkdir(parents=True, exist_ok=True)
 
     valid_fmts = [f for f in fmts if f in subs_mod.CONVERTERS]
+    track_exceptions: list[BiliError] = []
     for idx, pno in enumerate(page_nos):
         page = next(p for p in info["pages"] if p["page"] == pno)
         label = f"P{pno}" + (f"《{page['part']}》" if multi else "")
@@ -155,6 +190,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             report_url(local, stage, message, indeterminate)
 
         report_page(0.02, "checking_subtitles", f"正在检查 {label} 字幕轨")
+        track_lookup_error = None
         if force_asr:
             all_tracks = []
         else:
@@ -162,14 +198,29 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             if info.get("owner_mid") is not None:
                 subtitle_kwargs["owner_mid"] = info["owner_mid"]
             # Validation failure is an error, never evidence that no subtitle exists.
-            all_tracks = client.get_subtitle_list(
-                bvid, info["aid"], page["cid"], **subtitle_kwargs)
+            try:
+                all_tracks = client.get_subtitle_list(
+                    bvid, info["aid"], page["cid"], **subtitle_kwargs)
+            except BiliError as exc:
+                track_lookup_error = exc
+                all_tracks = []
         tracks = _pick_tracks(all_tracks, langs)
         report_page(0.08, "checking_subtitles",
                     f"已完成 {label} 字幕轨检查")
-        if force_asr or not all_tracks:
-            result["subtitle_absent_pages"].append(pno)
+        if track_lookup_error is not None:
+            failure = {
+                "status": "error", "page": pno, "lan": None,
+                "reason": track_lookup_error.reason,
+                "message": str(track_lookup_error), "files": [],
+            }
+            result["track_errors"].append(failure)
+            track_exceptions.append(track_lookup_error)
+            log(f"  {label}: 字幕轨检查失败: {track_lookup_error}")
+        elif force_asr or not all_tracks:
+            if not force_asr:
+                result["subtitle_absent_pages"].append(pno)
             page_written = False
+            page_asr_empty = False
             if asr_engine is not None and audio_source is not None:
                 try:
                     log(f"  {label}: 未发现可用字幕，开始下载音频并准备本地转写")
@@ -212,27 +263,42 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                     if body:
                         report_page(0.90, "export",
                                     f"正在写入 {label} 转写字幕文件")
+                        timestamp_source = segments[0].timestamp_source
+                        provenance = bilibili_asr_provenance(
+                            bvid=bvid, aid=info["aid"], page=pno,
+                            part=page["part"], engine=asr_engine,
+                            timestamp_source=timestamp_source,
+                        )
                         meta = {"title": info["title"], "owner": info["owner"],
                                 "bvid": bvid, "lan_doc": "机器转写（普通话）",
-                                "page": pno, "part": page["part"],
-                                "subtitle_source": "asr",
-                                "asr_model": getattr(asr_engine, "model_id", "unknown"),
-                                "asr_device": getattr(asr_engine, "device", None) or
-                                              getattr(asr_engine, "requested_device", "unknown"),
-                                "asr_timestamp_source": segments[0].timestamp_source}
-                        for fmt in valid_fmts:
-                            stem = (f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}.asr"
-                                    if multi else f"{title_part}_{bvid}.asr")
-                            fpath = video_dir / f"{stem}.{fmt}"
-                            enc = "utf-8-sig" if fmt == "srt" else "utf-8"
-                            fpath = _write_asr_export(
-                                fpath, subs_mod.render(fmt, body, meta), enc)
-                            result["files"].append(str(fpath))
+                                "page": pno, "part": page["part"]}
+                        stem = (
+                            f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}.asr"
+                            if multi else f"{title_part}_{bvid}.asr"
+                        )
+                        artifacts = write_asr_exports(
+                            video_dir, stem, valid_fmts, body, meta, provenance,
+                        )
+                        track_files = []
+                        for artifact in artifacts:
+                            for key in ("path", "provenance_path"):
+                                value = artifact[key]
+                                if value:
+                                    result["files"].append(value)
+                                    track_files.append(value)
                         result["tracks"] += 1
                         result["sources"].append("asr")
+                        result["track_results"].append({
+                            "status": "ok", "page": pno,
+                            "lan": "asr-zh", "lan_doc": "机器转写（普通话）",
+                            "source": "asr", "files": track_files,
+                            "body": body, "provenance": provenance,
+                            "artifacts": artifacts,
+                        })
                         page_written = True
                         log(f"  {label} [机器转写] {len(body)} 条 -> {', '.join(valid_fmts)}")
                     else:
+                        page_asr_empty = True
                         log(f"  {label}: ASR 未检测到语音")
                 except Exception as exc:
                     message = f"P{pno}: {exc}"
@@ -241,13 +307,20 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
             else:
                 log(f"  {label}: 没有字幕轨道")
             if not page_written:
-                result["no_subtitle_pages"].append(pno)
+                if force_asr and page_asr_empty:
+                    result["asr_empty_pages"].append(pno)
+                else:
+                    result["no_subtitle_pages"].append(pno)
         elif not tracks:
             log(f"  {label}: 有字幕轨道，但没有所选语言")
             result["no_subtitle_pages"].append(pno)
         else:
             report_page(0.14, "subtitles",
                         f"已找到 {label} 的 {len(tracks)} 条字幕轨")
+        language_counts = {}
+        for track in tracks:
+            language = str(track.get("lan", "unk"))
+            language_counts[language] = language_counts.get(language, 0) + 1
         page_had_empty_body = False
         refreshed_tracks = None
         def fetch_track(track):
@@ -261,61 +334,90 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 0.18 + 0.60 * track_index / max(len(tracks), 1),
                 "subtitles", f"正在读取 {label} 字幕正文",
             )
-            signature_failure = None
             try:
-                body = fetch_track(t)
+                signature_failure = None
+                try:
+                    body = fetch_track(t)
+                except BiliError as exc:
+                    if (exc.reason != "subtitle_signature_expired"
+                            or refreshed_tracks is not None):
+                        raise
+                    signature_failure = exc
+                    body = []
+                body = _validated_subtitle_body(body)
+                if not body and refreshed_tracks is None:
+                    invalidate = getattr(client, "invalidate_subtitle_cache", None)
+                    if not callable(invalidate):
+                        refreshed_tracks = []
+                        fresh = []
+                    else:
+                        invalidate(bvid, info["aid"], page["cid"])
+                        fresh = client.get_subtitle_list(
+                            bvid, info["aid"], page["cid"],
+                            **dict(subtitle_kwargs, force_refresh=True))
+                    refreshed_tracks = [candidate for candidate in
+                                        _pick_tracks(fresh, langs)
+                                        if candidate.get("lan") == t.get("lan")]
+                    for candidate in refreshed_tracks:
+                        body = fetch_track(candidate)
+                        body = _validated_subtitle_body(body)
+                        if body:
+                            t = candidate
+                            break
+                if signature_failure is not None and not refreshed_tracks:
+                    raise signature_failure
+                if not body:
+                    page_had_empty_body = True
+                    continue
+                lan = t.get("lan", "unk")
+                meta = {"title": info["title"], "owner": info["owner"], "bvid": bvid,
+                        "lan_doc": t.get("lan_doc", lan), "page": pno, "part": page["part"]}
+                report_page(
+                    0.82, "export",
+                    f"正在写入 {label} 的 {t.get('lan_doc', lan)} 字幕文件",
+                )
+                track_files = []
+                for fmt in valid_fmts:
+                    if multi:
+                        stem = (f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}"
+                                f".{lan}")
+                    else:
+                        stem = f"{title_part}_{bvid}.{lan}"
+                    if language_counts.get(str(lan), 0) > 1:
+                        resource_id = subtitle_resource_id(
+                            str(t.get("subtitle_url", "")))
+                        identity = hashlib.sha256(resource_id.encode()).hexdigest()[:8]
+                        stem += f".track-{identity}"
+                    fpath = video_dir / f"{stem}.{fmt}"
+                    # SRT 带 UTF-8 BOM, 避免 Premiere/剪映等导入中文乱码
+                    enc = "utf-8-sig" if fmt == "srt" else "utf-8"
+                    fpath = write_export(
+                        fpath, subs_mod.render(fmt, body, meta), enc,
+                    )
+                    result["files"].append(str(fpath))
+                    track_files.append(str(fpath))
+                result["tracks"] += 1
+                source = ("ai_subtitle" if str(lan).lower().startswith("ai-")
+                          else "cc")
+                if source not in result["sources"]:
+                    result["sources"].append(source)
+                result["track_results"].append({
+                    "status": "ok", "page": pno, "lan": lan,
+                    "lan_doc": t.get("lan_doc", lan), "source": source,
+                    "files": track_files, "body": body,
+                })
+                log(f"  {label} [{t.get('lan_doc', lan)}] {len(body)} 条 -> "
+                    f"{', '.join(valid_fmts)}")
+                client.polite_sleep()
             except BiliError as exc:
-                if exc.reason != "subtitle_signature_expired" or refreshed_tracks is not None:
-                    raise
-                signature_failure = exc
-                body = []
-            if not body and refreshed_tracks is None:
-                invalidate = getattr(client, "invalidate_subtitle_cache", None)
-                if not callable(invalidate):
-                    refreshed_tracks = []
-                    fresh = []
-                else:
-                    invalidate(bvid, info["aid"], page["cid"])
-                    fresh = client.get_subtitle_list(
-                        bvid, info["aid"], page["cid"],
-                        **dict(subtitle_kwargs, force_refresh=True))
-                refreshed_tracks = [candidate for candidate in
-                                    _pick_tracks(fresh, langs)
-                                    if candidate.get("lan") == t.get("lan")]
-                for candidate in refreshed_tracks:
-                    body = fetch_track(candidate)
-                    if body:
-                        t = candidate
-                        break
-            if signature_failure is not None and not refreshed_tracks:
-                raise signature_failure
-            if not body:
-                page_had_empty_body = True
-                continue
-            lan = t.get("lan", "unk")
-            meta = {"title": info["title"], "owner": info["owner"], "bvid": bvid,
-                    "lan_doc": t.get("lan_doc", lan), "page": pno, "part": page["part"]}
-            report_page(
-                0.82, "export",
-                f"正在写入 {label} 的 {t.get('lan_doc', lan)} 字幕文件",
-            )
-            for fmt in valid_fmts:
-                if multi:
-                    stem = (f"P{pno:02d}-{subs_mod.safe_filename(page['part'], 40)}"
-                            f".{lan}")
-                else:
-                    stem = f"{title_part}_{bvid}.{lan}"
-                fpath = video_dir / f"{stem}.{fmt}"
-                # SRT 带 UTF-8 BOM, 避免 Premiere/剪映等导入中文乱码
-                enc = "utf-8-sig" if fmt == "srt" else "utf-8"
-                fpath.write_text(subs_mod.render(fmt, body, meta), encoding=enc)
-                result["files"].append(str(fpath))
-            result["tracks"] += 1
-            source = "ai_subtitle" if str(lan).lower().startswith("ai-") else "cc"
-            if source not in result["sources"]:
-                result["sources"].append(source)
-            log(f"  {label} [{t.get('lan_doc', lan)}] {len(body)} 条 -> {', '.join(valid_fmts)}")
-            client.polite_sleep()
+                failure = {
+                    "status": "error", "page": pno,
+                    "lan": t.get("lan", "unk"),
+                    "reason": exc.reason, "message": str(exc), "files": [],
+                }
+                result["track_errors"].append(failure)
+                track_exceptions.append(exc)
+                log(f"  {label} [{t.get('lan_doc', '未知')}] 失败: {exc}")
         if tracks and page_had_empty_body and pno not in result["empty_body_pages"]:
             result["empty_body_pages"].append(pno)
         result["pages_done"] += 1
@@ -323,8 +425,25 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         if idx < len(page_nos) - 1:
             client.polite_sleep()
 
-    if result["asr_errors"]:
+    if track_exceptions and not result["files"]:
+        raise track_exceptions[0]
+    if result["track_errors"]:
+        result["status"] = "partial" if result["files"] else "error"
+        if result["files"]:
+            result["message"] = "部分字幕轨提取失败，已保留成功产物。"
+    elif result["asr_errors"]:
         result["status"] = "partial" if result["files"] else "asr_error"
+    elif result["asr_empty_pages"]:
+        result["status"] = "partial" if result["files"] else "asr_empty"
+        result["reason"] = "asr_empty"
+        result["message"] = "本地 ASR 已执行，但没有识别到可导出的文字。"
+    elif result["files"] and (
+            result["no_subtitle_pages"]
+            or result["empty_body_pages"]
+            or result["subtitle_mismatch_pages"]):
+        result["status"] = "partial"
+        result["reason"] = "partial_pages"
+        result["message"] = "部分分P未找到可导出的字幕，已保留成功产物。"
     elif not result["files"]:
         result["status"] = "no_subtitle"
         if result["empty_body_pages"]:
@@ -357,6 +476,7 @@ class JobManager:
                asr_enabled: bool = False, asr_engine: AsrEngine | None = None,
                audio_source: AudioSource | None = None,
                force_asr: bool = False) -> str:
+        formats = subs_mod.normalize_formats(fmts if fmts is not None else ["md"])
         urls = extract_urls(urls_text)
         if not urls:
             raise ValueError("未识别到有效的 B 站视频链接")
@@ -377,7 +497,7 @@ class JobManager:
             self._prune_locked()
         if (asr_enabled or force_asr) and asr_engine is None:
             asr_engine = ParaformerEngine()
-        self._q.put((job, urls, fmts or ["md"], pages_spec,
+        self._q.put((job, urls, formats, pages_spec,
                      langs or ["zh"], out, asr_enabled or force_asr,
                      asr_engine, audio_source, force_asr))
         self._ensure_worker()
@@ -517,8 +637,14 @@ class JobManager:
                             job, (i + 1) / len(urls), "error",
                             f"第 {i + 1} 个链接处理异常", False,
                         )
-            self._finish_job(job, "done", "done", "全部完成")
-            self._log(job, "全部完成, 文件保存在: " + job["out_dir"])
+            status, label = _aggregate_job_outcome(job["results"])
+            self._finish_job(job, status, status, label)
+            if status == "done":
+                self._log(job, "全部完成, 文件保存在: " + job["out_dir"])
+            elif status == "partial":
+                self._log(job, "部分完成, 成功文件保存在: " + job["out_dir"])
+            else:
+                self._log(job, f"作业结束: {label}")
         except Exception as e:
             self._finish_job(job, "error", "error", f"作业失败: {e}")
             self._log(job, f"作业失败: {e}")

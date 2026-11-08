@@ -51,7 +51,7 @@ def protobuf_tracks(tracks):
 @contextmanager
 def extraction_client(tmp_path, *, legacy=(), modern=b"\x0a\x00", modern_status=200,
                       legacy_code=0, legacy_status=200, legacy_raw=None,
-                      body=None, body_status=200, info=None):
+                      body=None, body_status=200, body_error=None, info=None):
     requests = []
 
     def respond(request):
@@ -78,6 +78,8 @@ def extraction_client(tmp_path, *, legacy=(), modern=b"\x0a\x00", modern_status=
                 "message": "mock API failure",
                 "data": {"subtitle": {"subtitles": list(legacy(request) if callable(legacy) else legacy)}}})
         if request.url.host == "aisubtitle.hdslb.com":
+            if body_error is not None:
+                raise body_error
             return httpx.Response(body_status(request) if callable(body_status) else body_status, json={"body": body(request) if callable(body) else body or []})
         raise AssertionError(f"Unexpected external request: {request.url.host}{path}")
 
@@ -122,9 +124,50 @@ def test_modern_identity_conflict_survives_empty_legacy_response(tmp_path):
     assert all(request.url.host != "aisubtitle.hdslb.com" for request in requests)
 
 
+@pytest.mark.parametrize("invalid_segment", [
+    {"from": "not-a-time", "to": 2, "content": "非法起点"},
+    {"from": 10 ** 400, "to": 2, "content": "不可表示的有限时间"},
+    {"from": 1, "to": 2, "content": {"not": "text"}},
+    {"from": 3, "to": 2, "content": "反向时间"},
+], ids=["non-numeric-time", "unrepresentable-time", "non-string-content",
+        "reversed-times"])
+def test_invalid_present_segment_fields_never_reach_cache_or_export(
+        tmp_path, invalid_segment):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=[invalid_segment]
+    ) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path)
+
+    assert raised.value.reason == "subtitle_parse_error"
+    assert not list((tmp_path / "exports").glob("*"))
+    assert not list((tmp_path / "cache").glob("*_body.json"))
+
+
+def test_missing_segment_fields_remain_valid_for_export(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    body = [
+        {},
+        {"content": "只有正文"},
+        {"from": 0, "to": 1, "content": "完整片段"},
+    ]
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body
+    ) as (client, _):
+        result = extract(client, tmp_path, fmts=["json"])
+
+    assert result["status"] == "ok"
+    assert result["track_results"][0]["body"] == body
+    exported = json.loads(Path(result["files"][0]).read_text(encoding="utf-8"))
+    assert exported["body"] == body
+
+
 @pytest.mark.parametrize("settings, reason", [
     ({"modern": b"\x0a\x80"}, "subtitle_parse_error"),
-    ({"modern_status": 503}, "network_error"),
+    ({"modern_status": 503}, "upstream_api_error"),
     ({"modern_status": 401}, "auth_required"),
     ({"modern_status": 429}, "rate_limited"),
     ({"legacy_code": -101}, "auth_required"),
@@ -166,8 +209,64 @@ def test_body_network_failure_is_not_reported_as_empty_subtitle(tmp_path):
     with extraction_client(tmp_path, modern=protobuf_tracks([track]), body_status=503) as (client, _):
         with pytest.raises(BiliError) as raised:
             extract(client, tmp_path, asr_engine=object(), audio_source=object())
-    assert raised.value.reason == "network_error"
+    assert raised.value.reason == "upstream_api_error"
     assert not list((tmp_path / "exports").glob("*"))
+
+
+@pytest.mark.parametrize("body", [
+    {"not": "segments"},
+    "not-a-segment-list",
+    [{"from": 1, "to": 2, "content": "ok"}, 7],
+])
+def test_malformed_subtitle_body_is_a_parse_error_not_success(tmp_path, body):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path, fmts=["json"])
+
+    assert raised.value.reason == "subtitle_parse_error"
+    assert not list((tmp_path / "exports").glob("*"))
+
+
+def test_polluted_body_cache_is_discarded_and_refetched(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]),
+            body=[{"from": 1, "to": 2, "content": "合法正文"}]) as (client, requests):
+        first = extract(client, tmp_path, fmts=["json"])
+        body_cache = next((tmp_path / "cache").glob("*_body.json"))
+        body_cache.write_text(json.dumps({"not": "segments"}), encoding="utf-8")
+
+        second = extract(client, tmp_path, fmts=["json"])
+
+    exported = json.loads(Path(second["files"][0]).read_text(encoding="utf-8"))
+    assert first["status"] == second["status"] == "ok"
+    assert exported["body"] == [{"from": 1, "to": 2, "content": "合法正文"}]
+    assert sum(request.url.host == "aisubtitle.hdslb.com"
+               for request in requests) == 2
+    assert json.loads(body_cache.read_text(encoding="utf-8")) == [
+        {"from": 1, "to": 2, "content": "合法正文"}
+    ]
+
+
+def test_valid_segment_list_keeps_missing_field_tolerance(tmp_path):
+    track = {"lan": "ai-zh", "subtitle_url":
+             f"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/{AID}{CID}fixture"}
+    body = [
+        {"from": 1, "to": 2},
+        {"from": 2, "to": 3, "content": "保留"},
+    ]
+    with extraction_client(
+            tmp_path, modern=protobuf_tracks([track]), body=body) as (client, _):
+        result = extract(client, tmp_path, fmts=["json", "txt"])
+
+    outputs = {Path(path).suffix: Path(path) for path in result["files"]}
+    assert result["status"] == "ok"
+    assert json.loads(outputs[".json"].read_text(encoding="utf-8"))["body"] == body
+    assert outputs[".txt"].read_text(encoding="utf-8") == "保留"
 
 
 @pytest.mark.parametrize('key_index', [0, 1])
@@ -370,13 +469,31 @@ def test_modern_conflict_survives_legacy_http_failure(tmp_path):
     assert all(request.url.host != 'aisubtitle.hdslb.com' for request in requests)
 
 
-@pytest.mark.parametrize('status, reason', [(401, 'auth_required'), (429, 'rate_limited')])
+@pytest.mark.parametrize('status, reason', [
+    (401, 'auth_required'),
+    (429, 'rate_limited'),
+    (500, 'upstream_api_error'),
+    (503, 'upstream_api_error'),
+])
 def test_body_http_failure_retains_specific_reason(tmp_path, status, reason):
     track = {'lan': 'ai-zh', 'subtitle_url': encoded_track_url()}
     with extraction_client(tmp_path, modern=protobuf_tracks([track]), body_status=status) as (client, _):
         with pytest.raises(BiliError) as raised:
             extract(client, tmp_path)
     assert raised.value.reason == reason
+    assert not list((tmp_path / 'exports').glob('*'))
+
+
+def test_body_transport_failure_remains_network_error(tmp_path):
+    track = {'lan': 'ai-zh', 'subtitle_url': encoded_track_url()}
+    with extraction_client(
+            tmp_path,
+            modern=protobuf_tracks([track]),
+            body_error=httpx.ConnectError('mock connection failure'),
+    ) as (client, _):
+        with pytest.raises(BiliError) as raised:
+            extract(client, tmp_path)
+    assert raised.value.reason == 'network_error'
     assert not list((tmp_path / 'exports').glob('*'))
 
 

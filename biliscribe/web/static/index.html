@@ -422,7 +422,7 @@
 
         <label class="asr-option">
           <input type="checkbox" id="asrLocal" checked>
-          <span>无字幕时使用本地 ASR <small>需安装可选依赖并在本机启用</small></span>
+          <span>CC / AI 字幕不可用时回退本地 ASR <small>需安装可选依赖并在本机启用</small></span>
         </label>
 
         <div class="actions">
@@ -473,7 +473,7 @@
       </div>
       <div class="info">
         <div class="it"><svg viewBox="0 0 24 24" fill="none" stroke="#23ADE5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>使用提示</div>
-        <p>每行一个链接，支持 <b>b23.tv 短链</b>与 <b>?p= 分P</b>；仅提取视频本身带有的 CC / AI 字幕，不包含语音识别。</p>
+        <p>每行一个链接，支持 <b>b23.tv 短链</b>与 <b>?p= 分P</b>。本机页面优先提取视频已有的 CC / AI 字幕；只有在成功确认无字幕轨且已启用时，才回退到需可选依赖的本地 ASR。云端服务仍只提取已有字幕。</p>
       </div>
     </div>
 
@@ -660,6 +660,102 @@
 
   /* ---------- 提取作业 ---------- */
   var jobTimer = null;
+  var JOB_STATUS_META = {
+    queued: {
+      terminal:false, finishStages:false, category:'pending',
+      resultBadge:'ok-badge', resultLabel:'排队中', resultDetail:null, toast:null
+    },
+    running: {
+      terminal:false, finishStages:false, category:'pending',
+      resultBadge:'ok-badge', resultLabel:'处理中', resultDetail:null, toast:null
+    },
+    ok: {
+      terminal:false, finishStages:false, category:'success',
+      resultBadge:'ok-badge', resultLabel:'成功', resultDetail:null, toast:null
+    },
+    done: {
+      terminal:true, finishStages:true, category:'success',
+      resultBadge:'ok-badge', resultLabel:'成功', resultDetail:null,
+      toast:function(j, ctx){
+        return {type:'ok', text:'提取完成，共 '+ctx.fileN+' 个文件'};
+      }
+    },
+    partial: {
+      terminal:true, finishStages:true, category:'partial',
+      resultBadge:'warn-badge', resultLabel:'部分完成',
+      resultDetail:function(r){
+        return {
+          className:'',
+          text:'部分完成：'+esc(r.message||'部分字幕轨提取失败，已保留成功产物。')
+        };
+      },
+      toast:function(j, ctx){
+        return ctx.fileN>0
+          ? {type:'info', text:'部分完成，已保留 '+ctx.fileN+' 个成功文件'}
+          : null;
+      }
+    },
+    error: {
+      terminal:true, finishStages:false, category:'error',
+      resultBadge:'err-badge', resultLabel:'失败',
+      resultDetail:function(r){
+        return {className:'err', text:'失败原因：'+esc(r.message||'未知错误')};
+      },
+      toast:function(j){
+        var lastLog = j.logs && j.logs.length ? j.logs[j.logs.length-1] : '未知错误';
+        return {type:'err', text:'作业失败：'+lastLog};
+      }
+    },
+    need_login: {
+      terminal:true, finishStages:false, category:'auth',
+      resultBadge:'err-badge', resultLabel:'需要登录', resultDetail:null,
+      toast:function(){
+        return {type:'err', text:'登录已失效，请重新扫码'};
+      }
+    },
+    no_subtitle: {
+      terminal:true, finishStages:true, category:'empty',
+      resultBadge:'warn-badge', resultLabel:'未找到所选语言',
+      resultDetail:function(r){
+        var ps = (r.no_subtitle_pages||[]).length
+          ? '（分P：'+r.no_subtitle_pages.join(',')+'）' : '';
+        return {
+          className:'',
+          text:esc(r.message || ('已成功检查字幕轨，但没有找到所选语言的 CC / AI 字幕'+ps+'。'))
+        };
+      },
+      toast:function(){
+        return {type:'info', text:'未找到可导出的 CC / AI 字幕'};
+      }
+    },
+    asr_error: {
+      terminal:true, finishStages:true, category:'error',
+      resultBadge:'err-badge', resultLabel:'转写失败', resultDetail:null,
+      toast:function(){
+        return {type:'err', text:'本地 ASR 转写失败，请查看结果详情'};
+      }
+    },
+    asr_empty: {
+      terminal:true, finishStages:true, category:'empty',
+      resultBadge:'warn-badge', resultLabel:'未识别到文字',
+      resultDetail:function(r){
+        return {
+          className:'',
+          text:esc(r.message || '本地 ASR 已执行，但没有识别到可导出的文字。')
+        };
+      },
+      toast:function(){
+        return {type:'info', text:'本地 ASR 已执行，但没有识别到可导出的文字'};
+      }
+    }
+  };
+  var DEFAULT_JOB_STATUS_META = {
+    terminal:false, finishStages:false, category:'unknown',
+    resultBadge:'err-badge', resultLabel:'失败', resultDetail:null, toast:null
+  };
+  function jobStatusMeta(status){
+    return JOB_STATUS_META[status] || DEFAULT_JOB_STATUS_META;
+  }
   var STAGE_STEP = {
     video_info:0, checking_subtitles:0, subtitles:0,
     audio:1, model:2, asr:2, transcribe:2,
@@ -667,9 +763,10 @@
   };
   function renderStages(stage, status){
     var current = STAGE_STEP[stage];
+    var finished = jobStatusMeta(status).finishStages;
     document.querySelectorAll('#stageStrip span').forEach(function(el, index){
       var step = parseInt(el.getAttribute('data-step'),10);
-      el.classList.toggle('done', status==='done' || (current != null && step < current));
+      el.classList.toggle('done', finished || (current != null && step < current));
       el.classList.toggle('active', status==='running' && current != null && step === current);
     });
   }
@@ -698,6 +795,9 @@
     $('goBtn').disabled = on;
     $('goText').textContent = on ? '提取中，请稍候…' : '开始提取';
     if(!on) $('runBox').classList.remove('active','indeterminate');
+  }
+  function stopJobPolling(){
+    if(jobTimer){ clearTimeout(jobTimer); jobTimer=null; }
   }
   function startExtract(){
     var urls = $('urls').value.trim();
@@ -730,34 +830,120 @@
   $('goBtn').onclick = startExtract;
 
   function pollJob(id){
-    if(jobTimer) clearInterval(jobTimer);
+    stopJobPolling();
     var seen = 0;  // 每个作业独立日志游标, 避免连续提交时日志错乱
-    jobTimer = setInterval(function(){
-      fetch('/api/jobs/'+id).then(function(r){return r.json();}).then(function(j){
-        if(!j || j.error) return;
+    var failures = 0;
+    var MAX_POLL_FAILURES = 3;
+
+    function schedule(delay){
+      stopJobPolling();
+      jobTimer = setTimeout(check, delay);
+    }
+    function stopWithGuidance(title, guidance, detail){
+      stopJobPolling();
+      setRunning(false);
+      $('runBox').style.display='block';
+      $('runMsg').innerHTML='<b>'+esc(title)+'</b><span class="run-elapsed">'+esc(guidance)+'</span>';
+      $('pctText').textContent='已停止';
+      $('progressTrack').setAttribute('aria-valuetext', title+'。'+guidance);
+      $('log').textContent += '状态恢复提示：'+title+'。'+guidance+'\n';
+      if(detail) $('log').textContent += detail+'\n';
+      $('log').scrollTop = $('log').scrollHeight;
+      renderStages('error','error');
+      toast(title+'：'+guidance,'err');
+    }
+    function retryOrStop(detail){
+      failures++;
+      if(failures >= MAX_POLL_FAILURES){
+        stopWithGuidance('任务状态连接中断','请检查本地服务是否仍在运行，然后重新开始提取。',detail);
+        return;
+      }
+      $('runBox').classList.add('active');
+      $('runMsg').innerHTML='<b>状态读取失败，正在重试 '+failures+'/'+MAX_POLL_FAILURES+'</b>';
+      $('log').textContent += detail+'\n';
+      $('log').scrollTop = $('log').scrollHeight;
+      schedule(500 * Math.pow(2, failures - 1));
+    }
+    function check(){
+      fetch('/api/jobs/'+encodeURIComponent(id),{cache:'no-store'}).then(function(r){
+        if(r.status===404){
+          var missing = new Error('job_not_found');
+          missing.permanent = true;
+          throw missing;
+        }
+        return r.text().then(function(text){
+          var data;
+          try { data = text ? JSON.parse(text) : null; }
+          catch(err) {
+            var invalid = new Error('invalid_job_json');
+            invalid.invalidJson = true;
+            throw invalid;
+          }
+          if(data && data.error==='not_found'){
+            var missing = new Error('job_not_found');
+            missing.permanent = true;
+            throw missing;
+          }
+          if(!r.ok){
+            var httpError = new Error('http_'+r.status);
+            httpError.httpStatus = r.status;
+            throw httpError;
+          }
+          if(!data || typeof data!=='object'){
+            var invalid = new Error('invalid_job_json');
+            invalid.invalidJson = true;
+            throw invalid;
+          }
+          return data;
+        });
+      }).then(function(j){
+        if(j.error){
+          var statusError = new Error('job_status_error');
+          statusError.permanent = true;
+          throw statusError;
+        }
+        if(typeof j.status!=='string'){
+          var invalid = new Error('invalid_job_json');
+          invalid.invalidJson = true;
+          throw invalid;
+        }
+        failures = 0;
         renderProgress(j);
         while(seen < (j.logs||[]).length){
           $('log').textContent += j.logs[seen]+'\n'; seen++;
           $('log').scrollTop = $('log').scrollHeight;
         }
-        if(['done','need_login','error'].indexOf(j.status)>=0){
-          clearInterval(jobTimer); jobTimer=null; setRunning(false);
+        if(jobStatusMeta(j.status).terminal){
+          stopJobPolling(); setRunning(false);
           finishJob(j);
+        } else {
+          schedule(1000);
         }
-      }).catch(function(){});
-    }, 1000);
+      }).catch(function(err){
+        if(err.permanent){
+          stopWithGuidance('任务记录已失效','请确认本地服务仍在运行，然后重新开始提取。',err.message);
+        } else if(err.invalidJson){
+          retryOrStop('作业状态响应格式暂时无效');
+        } else if(err.httpStatus){
+          retryOrStop('作业状态请求失败 (HTTP '+err.httpStatus+')');
+        } else {
+          retryOrStop('作业状态网络请求失败 ('+(err.message||'network error')+')');
+        }
+      });
+    }
+    schedule(0);
   }
 
   function finishJob(j){
     $('runBox').style.display='none';
-    if(j.status==='need_login'){
-      toast('登录已失效，请重新扫码','err');
-      openLogin(); return;
-    }
-    if(j.status==='error'){
-      toast('作业失败：'+(j.logs[j.logs.length-1]||'未知错误'),'err');
-    }
     renderResults(j);
+    var meta = jobStatusMeta(j.status);
+    var fileN = (j.results||[]).reduce(function(total, r){
+      return total + (r.files||[]).length;
+    }, 0);
+    var notice = meta.toast ? meta.toast(j, {fileN:fileN}) : null;
+    if(notice) toast(notice.text, notice.type);
+    if(meta.category==='auth') openLogin();
   }
 
   var FT_COLOR = {srt:'srt',vtt:'vtt',txt:'txt',json:'json',md:'md'};
@@ -772,25 +958,22 @@
   function renderResults(j){
     var results = j.results || [];
     if(!results.length){ return; }
-    var okN=0, trackN=0, fileN=0;
+    var okN=0, fileN=0, trackN=0, allOk=results.length>0;
     results.forEach(function(r){
-      if(r.status==='ok'||r.status==='partial') okN++;
+      if(r.status==='ok') okN++;
+      if(r.status!=='ok') allOk=false;
       trackN += r.tracks||0; fileN += (r.files||[]).length;
     });
     var summary;
-    if(okN===results.length) summary = '<span class="ok-badge">完成 · '+trackN+' 条字幕轨 · '+fileN+' 个文件</span>';
-    else if(okN>0) summary = '<span class="warn-badge">部分成功 · '+okN+'/'+results.length+' 个视频</span>';
+    if(allOk) summary = '<span class="ok-badge">完成 · '+trackN+' 条字幕轨 · '+fileN+' 个文件</span>';
+    else if(fileN>0) summary = '<span class="warn-badge">部分成功 · '+okN+'/'+results.length+' 个视频完全成功 · '+fileN+' 个文件已保留</span>';
     else summary = '<span class="err-badge">未提取到字幕</span>';
     $('resSummary').innerHTML = summary;
 
     var html='';
     results.forEach(function(r){
-      var badge, txt;
-      if(r.status==='ok'){ badge='ok-badge'; txt='成功'; }
-      else if(r.status==='partial'){ badge='warn-badge'; txt='部分完成'; }
-      else if(r.status==='asr_error'){ badge='err-badge'; txt='转写失败'; }
-      else if(r.status==='no_subtitle'){ badge='warn-badge'; txt='未找到所选语言'; }
-      else { badge='err-badge'; txt='失败'; }
+      var statusMeta = jobStatusMeta(r.status);
+      var badge = statusMeta.resultBadge, txt = statusMeta.resultLabel;
       var title = esc(r.title || r.url || '未知视频');
       var meta = [];
       if(r.owner) meta.push('UP主：'+esc(r.owner));
@@ -805,12 +988,9 @@
       if(r.files && r.files.length){
         html += '<div class="file-grid">'+r.files.map(fileBlock).join('')+'</div>';
       }
-      if(r.status==='no_subtitle'){
-        var ps = (r.no_subtitle_pages||[]).length ? '（分P：'+r.no_subtitle_pages.join(',')+'）' : '';
-        html += '<div class="sub-msg">'+esc(r.message || ('未获取到所选语言的 CC / AI 字幕'+ps+'。可能是视频未提供该语言，也可能是接口暂时限流；可稍后重试。'))+'</div>';
-      }
-      if(r.status==='error'){
-        html += '<div class="sub-msg err">失败原因：'+esc(r.message||'未知错误')+'</div>';
+      if(statusMeta.resultDetail){
+        var detail = statusMeta.resultDetail(r);
+        html += '<div class="sub-msg '+detail.className+'">'+detail.text+'</div>';
       }
       if(r.asr_errors && r.asr_errors.length){
         html += '<div class="sub-msg err">本地 ASR 错误：'+r.asr_errors.map(esc).join('；')+'</div>';
@@ -819,7 +999,6 @@
     });
     $('resBody').innerHTML = html;
     $('resCard').style.display='block';
-    if(okN===results.length) toast('提取完成，共 '+fileN+' 个文件','ok');
   }
 
   /* ---------- 输出文件夹 ---------- */

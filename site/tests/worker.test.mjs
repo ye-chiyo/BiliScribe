@@ -8,6 +8,47 @@ const env = { BILI_COOKIE_KEY: randomBytes(32).toString('base64url') };
 const request = (path, options = {}) => new Request(`${origin}${path}`, options);
 const responseJson = data => new Response(JSON.stringify(data),
   { headers: { 'content-type': 'application/json' } });
+const navSession = 'mock-nav-session-secret';
+async function statusScenario(navResponse) {
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const navRequests = [];
+  globalThis.setTimeout = (callback, _delay, ...args) => originalSetTimeout(callback, 0, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/qrcode/generate')) return responseJson({ code: 0,
+      data: { qrcode_key: 'status-key', url: 'https://passport.bilibili.com/status-mock' } });
+    if (parsed.pathname.endsWith('/qrcode/poll')) return new Response(JSON.stringify({
+      code: 0, data: { code: 0 },
+    }), {
+      headers: [['set-cookie', `SESSDATA=${navSession}; Path=/; HttpOnly`]],
+    });
+    if (parsed.pathname === '/x/web-interface/nav') {
+      navRequests.push({ headers: init.headers || {} });
+      return navResponse();
+    }
+    throw new Error(`Unexpected status fetch: ${parsed.hostname}${parsed.pathname}`);
+  };
+  try {
+    const started = await worker.fetch(request('/api/login/start', {
+      method: 'POST', headers: { origin },
+    }), env);
+    assert.equal(started.status, 200);
+    const polled = await worker.fetch(request('/api/login/poll', {
+      headers: { cookie: 'bs_qr=status-key' },
+    }), env);
+    const session = polled.headers.getSetCookie()
+      .find(value => value.startsWith('bs_auth=')).split(';', 1)[0];
+    const statusResponse = await worker.fetch(request('/api/status', {
+      headers: { cookie: session },
+    }), env);
+    const raw = await statusResponse.text();
+    return { response: statusResponse, data: JSON.parse(raw), raw, navRequests, session };
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  }
+}
 const varint = value => {
   let n = BigInt(value), bytes = [];
   while (n > 0x7fn) { bytes.push(Number(n & 0x7fn) | 0x80); n >>= 7n; }
@@ -58,6 +99,143 @@ test('private cloud page and unauthenticated extract', async () => {
     body: JSON.stringify({ urls: 'https://www.bilibili.com/video/BV11gYd6UEPv/' }),
   }), env);
   assert.equal(result.status, 401);
+});
+
+test('status without a cloud session reports logged out', async () => {
+  const response = await worker.fetch(request('/api/status'), env);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'logged_out');
+  assert.equal(data.reason, 'not_logged_in');
+  assert.equal(data.offline, undefined);
+});
+
+test('explicit nav authentication failure is distinct from offline', async () => {
+  const upstreamMessage = 'mock upstream secret must not be returned';
+  const { data, raw, navRequests, session } = await statusScenario(() => responseJson({
+    code: -101, message: upstreamMessage,
+  }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'auth_required');
+  assert.equal(data.reason, 'auth_required');
+  assert.notEqual(data.offline, true);
+  assert.match(String(navRequests[0].headers.cookie), new RegExp(`SESSDATA=${navSession}`));
+  assert.doesNotMatch(raw, new RegExp(navSession));
+  assert.doesNotMatch(raw, new RegExp(upstreamMessage));
+  assert.doesNotMatch(raw, new RegExp(session.split('=', 2)[1]));
+});
+
+test('HTTP authentication failure uses the owned auth reason without echoing the body', async () => {
+  const responseBody = 'mock HTTP authentication body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 401 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'auth_required');
+  assert.equal(data.reason, 'auth_required');
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
+test('upstream HTTP 403 is neither authentication nor offline', async () => {
+  const responseBody = 'mock upstream WAF body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 403 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'upstream_api_error');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
+test('upstream HTTP 429 remains rate-limited without claiming offline', async () => {
+  const responseBody = 'mock upstream rate-limit body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 429 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'rate_limited');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
+test('upstream HTTP 500 is an unknown error rather than offline', async () => {
+  const responseBody = 'mock upstream server-error body secret';
+  const { data, raw } = await statusScenario(() => new Response(responseBody, { status: 500 }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'upstream_api_error');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(responseBody));
+});
+
+test('nav transport failure reports offline without exposing transport details', async () => {
+  const transportDetail = 'mock dns timeout secret';
+  const { data, raw } = await statusScenario(() => {
+    throw new Error(transportDetail);
+  });
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'offline');
+  assert.equal(data.reason, 'network_error');
+  assert.equal(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(transportDetail));
+  assert.doesNotMatch(raw, new RegExp(navSession));
+});
+
+test('unknown nav API failure is neither authentication nor offline', async () => {
+  const apiDetail = 'mock unknown API body secret';
+  const { data, raw } = await statusScenario(() => responseJson({
+    code: 64001, message: apiDetail, data: { echo: navSession },
+  }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'unknown_error');
+  assert.equal(data.reason, 'upstream_api_error');
+  assert.notEqual(data.offline, true);
+  assert.doesNotMatch(raw, new RegExp(apiDetail));
+  assert.doesNotMatch(raw, new RegExp(navSession));
+});
+
+test('explicit nav isLogin false requires authentication', async () => {
+  const { data } = await statusScenario(() => responseJson({
+    code: 0, data: { isLogin: false, uname: '' },
+  }));
+
+  assert.equal(data.logged_in, false);
+  assert.equal(data.state, 'auth_required');
+  assert.equal(data.reason, 'auth_required');
+  assert.notEqual(data.offline, true);
+});
+
+for (const navData of [
+  { uname: 'missing boolean' },
+  { isLogin: 'true', uname: 'non-boolean' },
+]) {
+  test(`nav isLogin ${JSON.stringify(navData.isLogin)} is an upstream unknown error`, async () => {
+    const { data } = await statusScenario(() => responseJson({
+      code: 0, data: navData,
+    }));
+
+    assert.equal(data.logged_in, false);
+    assert.equal(data.state, 'unknown_error');
+    assert.equal(data.reason, 'upstream_api_error');
+    assert.notEqual(data.offline, true);
+  });
+}
+
+test('successful nav response reports an authenticated session', async () => {
+  const { data, raw } = await statusScenario(() => responseJson({
+    code: 0, data: { isLogin: true, uname: 'mock user' },
+  }));
+
+  assert.equal(data.logged_in, true);
+  assert.equal(data.state, 'logged_in');
+  assert.equal(data.reason, 'ok');
+  assert.equal(data.uname, 'mock user');
+  assert.equal(Number.isInteger(data.expires), true);
+  assert.doesNotMatch(raw, new RegExp(navSession));
 });
 
 test('QR login and Chinese Markdown extraction', async () => {

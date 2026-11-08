@@ -14,6 +14,7 @@ from .api import BiliError, QRLogin, extract_urls
 from .auth import (DATA_DIR, OUTPUT_DIR, clear_credentials, get_client,
                    load_credentials, login_status, save_credentials)
 from .service import JobManager
+from .subtitles import InvalidFormatError, normalize_formats
 
 
 def cmd_status(args):
@@ -96,11 +97,12 @@ def cmd_extract(args):
     if not urls:
         print("未识别到有效链接")
         return 1
+    formats = normalize_formats(args.fmts.split(","))
     if not load_credentials():
         print("未登录, 请先运行: python -m biliscribe login")
         return 2
     mgr = JobManager()
-    job_id = mgr.create(urls_text, fmts=args.fmts.split(","),
+    job_id = mgr.create(urls_text, fmts=formats,
                         pages_spec=args.pages, langs=args.langs.split(","),
                         out_dir=args.out, asr_enabled=args.asr in ("local", "force"),
                         force_asr=args.asr == "force")
@@ -186,6 +188,9 @@ def main(argv=None):
     except BiliError as e:
         print(f"接口错误: {e}")
         return 5
+    except InvalidFormatError as e:
+        print(f"参数错误: {e}")
+        return 2
 
 
 if __name__ == "__main__":
