@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-08",
+  "success": {
+    "buttonDisabled": false,
+    "summary": "完成 · 1 条字幕轨 · 1 个文件",
+    "summaryClass": "ok-badge",
+    "files": 1
+  },
+  "partialBatchAndMultiPage": {
+    "buttonDisabled": false,
+    "summary": "部分成功 · 0/2 个视频完全成功 · 2 个文件已保留",
+    "summaryClass": "warn-badge",
+    "files": 2
+  },
+  "partialSingle": {
+    "buttonDisabled": false,
+    "summary": "部分成功 · 0/1 个视频完全成功 · 1 个文件已保留",
+    "summaryClass": "warn-badge",
+    "files": 1
+  },
+  "loss404": {
+    "buttonDisabled": false,
+    "requestCount": 1,
+    "responseStatus": 404,
+    "percentText": "已停止",
+    "guidance": "任务记录已失效"
+  },
+  "invalidJson": {
+    "buttonDisabled": false,
+    "requestCount": 3,
+    "percentText": "已停止",
+    "guidance": "任务状态连接中断"
+  },
+  "networkExhausted": {
+    "buttonDisabled": false,
+    "requestCount": 3,
+    "failedRequests": 3,
+    "percentText": "已停止",
+    "guidance": "任务状态连接中断"
+  },
+  "console": {
+    "uncaughtJavaScriptErrors": 0,
+    "expectedResourceErrors": [
+      "explicit polling 404",
+      "three explicitly aborted offline requests"
+    ]
+  }
+}
