@@ -2,6 +2,7 @@
 """Optional stdio MCP server for local BiliScribe workflows."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -90,20 +91,40 @@ def _to_wav(source: Path, target: Path) -> None:
     )
 
 
+def _module_available(name: str) -> bool:
+    if name in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _probe_cuda_lazy() -> tuple[bool | None, str | None, bool]:
+    """Lazily detect torch/CUDA without importing heavy modules on cold start."""
+    if "torch" in sys.modules:
+        torch_mod = sys.modules["torch"]
+        try:
+            cuda_available = bool(torch_mod.cuda.is_available())
+            device_name = torch_mod.cuda.get_device_name(0) if cuda_available else None
+            return cuda_available, device_name, True
+        except Exception:
+            return False, None, True
+    if not _module_available("torch"):
+        return False, None, False
+    return None, None, True
+
+
 @mcp.tool()
 def get_capabilities() -> dict:
     """Return local login, optional ASR, CUDA, and audio policy status."""
-    try:
-        import torch
-        cuda_available = bool(torch.cuda.is_available())
-        device_name = torch.cuda.get_device_name(0) if cuda_available else None
-    except ImportError:
-        cuda_available, device_name = False, None
+    cuda_available, device_name, torch_available = _probe_cuda_lazy()
     return {
         "credentials_present": bool(load_credentials()),
         "login_status": "not_checked",
         "asr_enabled": ASR_ENABLED,
         "asr_dependencies_available": _engine is not None or _asr_importable(),
+        "torch_available": torch_available,
         "asr_model": ASR_MODEL,
         "asr_device_requested": ASR_DEVICE,
         "cuda_available": cuda_available,
@@ -116,11 +137,7 @@ def get_capabilities() -> dict:
 
 
 def _asr_importable() -> bool:
-    try:
-        import funasr  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return _module_available("funasr")
 
 
 @mcp.tool()

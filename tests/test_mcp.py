@@ -17,7 +17,11 @@ def test_mcp_registers_expected_tools():
     }
 
 
-def test_capabilities_are_available_over_mcp():
+def test_capabilities_are_available_over_mcp(monkeypatch):
+    import sys
+
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.delitem(sys.modules, "funasr", raising=False)
     response = asyncio.run(mcp_server.mcp.call_tool("get_capabilities", {}))
     payload = json.loads(response[0].text)
     assert payload["bilibili_audio_download"] is False
@@ -25,6 +29,9 @@ def test_capabilities_are_available_over_mcp():
     assert payload["login_status"] == "not_checked"
     assert "logged_in" not in payload
     assert "cuda_available" in payload
+    assert "torch_available" in payload
+    assert "torch" not in sys.modules
+    assert "funasr" not in sys.modules
     assert payload["max_audio_mb"] > 0
 
 

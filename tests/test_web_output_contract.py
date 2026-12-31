@@ -184,6 +184,14 @@ def test_default_output_and_download_status_contract(monkeypatch, tmp_path):
     assert download.status_code == 200
     assert download.content == b"subtitle"
 
+    zh_exported = output_root / "中文标题_BV1test.md"
+    zh_exported.write_text("# 测试", encoding="utf-8")
+    zh_download = client.get("/api/download", params={"path": str(zh_exported)})
+    assert zh_download.status_code == 200
+    cd = zh_download.headers.get("content-disposition", "")
+    assert "filename*=UTF-8''" in cd
+    assert "%E4%B8%AD%E6%96%87%E6%A0%87%E9%A2%98_BV1test.md" in cd
+
     missing = client.get(
         "/api/download", params={"path": str(output_root / "missing.srt")},
     )

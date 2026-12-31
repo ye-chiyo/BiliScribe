@@ -8,6 +8,8 @@ __pycache__/
 # Local credentials and runtime cache
 data/cookies.json
 data/cache/
+data/ai_settings.json
+data/analysis_history/
 data/*.tmp
 data/qr_login.png
 

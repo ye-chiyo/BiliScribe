@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -11,10 +12,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..api import BiliClient, QRLogin, cleanup_cache
-from ..auth import (OUTPUT_DIR, load_credentials, login_status,
+from ..auth import (CRED_FILE, OUTPUT_DIR, load_credentials, login_status,
                     save_credentials)
-from ..service import JobManager
+from ..lie_detector import AuditJobManager
+from ..service import JobManager, is_asr_enabled
 from ..subtitles import InvalidFormatError, normalize_formats
+from .audit_api import _attachment_headers, audit_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_OUTPUT_ROOTS_ENV = "BILISCRIBE_WEB_ALLOWED_ROOTS"
@@ -60,10 +63,22 @@ class ExtractReq(BaseModel):
     asr_force: bool = False
 
 
-def create_app() -> FastAPI:
+def create_app(*, audit_manager: AuditJobManager | None = None) -> FastAPI:
     app = FastAPI(title="BiliScribe")
     jobs = JobManager()
+    audits = audit_manager or AuditJobManager()
+    app.include_router(audit_router(jobs, audits))
     login_session: dict = {"qr": None}
+    status_cache: dict = {"at": 0.0, "cred_sig": None, "data": None}
+    STATUS_CACHE_TTL = 45.0
+
+    def _cred_signature():
+        try:
+            st_stat = CRED_FILE.stat()
+            return (st_stat.st_mtime_ns, st_stat.st_size)
+        except OSError:
+            return None
+
     try:
         cleanup_cache()
     except Exception:
@@ -74,10 +89,55 @@ def create_app() -> FastAPI:
         return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
     @app.get("/api/status")
-    def status():
-        st = login_status()
+    def status(quick: bool = False):
+        sig = _cred_signature()
+        now = time.monotonic()
+        cached_valid = (
+            status_cache["data"] is not None
+            and status_cache["cred_sig"] == sig
+            and (now - status_cache["at"]) < STATUS_CACHE_TTL
+        )
+        if cached_valid:
+            st = dict(status_cache["data"])
+            st["verifying"] = False
+        elif quick:
+            cred = load_credentials()
+            if not cred:
+                st = {
+                    "logged_in": False,
+                    "uname": "",
+                    "expires": None,
+                    "has_credentials": False,
+                    "verifying": False,
+                }
+            elif cred.get("expires") and float(cred["expires"]) <= time.time():
+                st = {
+                    "logged_in": False,
+                    "expired": True,
+                    "uname": "",
+                    "saved_uname": cred.get("uname", ""),
+                    "expires": cred.get("expires"),
+                    "has_credentials": True,
+                    "verifying": False,
+                }
+            else:
+                st = {
+                    "logged_in": False,
+                    "uname": cred.get("uname", ""),
+                    "saved_uname": cred.get("uname", ""),
+                    "expires": cred.get("expires"),
+                    "has_credentials": True,
+                    "verifying": True,
+                }
+        else:
+            st = dict(login_status())
+            st["verifying"] = False
+            status_cache["at"] = now
+            status_cache["cred_sig"] = sig
+            status_cache["data"] = dict(st)
         st["output_dir"] = str(OUTPUT_DIR)
         st["version"] = _version()
+        st["asr_enabled"] = is_asr_enabled()
         return st
 
     @app.post("/api/login/start")
@@ -108,6 +168,7 @@ def create_app() -> FastAPI:
                 nav = c.nav()
             save_credentials(r["cookies"], nav.get("uname", ""),
                              nav.get("mid", 0), r.get("expires"))
+            status_cache["data"] = None
             qr.close()
             login_session["qr"] = None
             return {"state": "success", "uname": nav.get("uname", "")}
@@ -161,7 +222,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         if not target.is_file():
             return JSONResponse({"error": "not_found"}, status_code=404)
-        return FileResponse(target, filename=target.name)
+        return FileResponse(target, headers=_attachment_headers(target.name))
 
     @app.post("/api/open-output")
     def open_output():

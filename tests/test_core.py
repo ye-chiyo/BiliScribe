@@ -854,11 +854,93 @@ def test_fallback_asr_empty_keeps_confirmed_subtitle_absence(tmp_path):
         asr_engine=Engine(), audio_source=Source(), force_asr=False,
     )
 
-    assert result["status"] == "no_subtitle"
-    assert result["reason"] == "subtitle_absent"
+    assert result["status"] == "asr_empty"
+    assert result["reason"] == "asr_empty"
     assert result["subtitle_absent_pages"] == [1]
-    assert result["no_subtitle_pages"] == [1]
-    assert result["asr_empty_pages"] == []
+    assert result["no_subtitle_pages"] == []
+    assert result["asr_empty_pages"] == [1]
+
+
+def test_force_asr_log_and_asr_error_progress_and_multip_part(tmp_path):
+    class FailingEngine:
+        model_id = "mock"
+
+        def transcribe(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    class Source:
+        @contextmanager
+        def open_audio(self, **kwargs):
+            yield tmp_path / "mock.wav"
+
+    class Client:
+        def resolve(self, url): return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123, "title": "测试",
+                "owner": "UP",
+                "pages": [{"page": 1, "cid": 101, "part": "第一幕"}],
+            }
+
+        def get_subtitle_list(self, *args, **kwargs):
+            return []
+
+    logs = []
+    progress_events = []
+    result = extract_one(
+        Client(), "https://www.bilibili.com/video/BV11gYd6UEPv/", ["txt"],
+        "all", ["zh"], tmp_path, logs.append,
+        asr_engine=FailingEngine(), audio_source=Source(), force_asr=True,
+        on_progress=lambda *ev: progress_events.append(ev),
+    )
+
+    assert result["status"] == "asr_error"
+    assert any("已强制启用本地 ASR" in line for line in logs)
+    assert not any("未发现可用字幕" in line for line in logs)
+    assert not any(ev[2] == "视频处理完成" for ev in progress_events)
+    assert progress_events[-1][0] < 1.0
+
+    # Multi-P track_results include part titles for both CC and ASR tracks
+    class OkEngine:
+        model_id = "mock"
+        requested_device = "auto"
+        device = "cpu"
+
+        def transcribe(self, *args, **kwargs):
+            return [Segment(0.5, 1.5, "分P转写")]
+
+    class MultiPClient:
+        def resolve(self, url): return url
+
+        def get_video_info(self, **kwargs):
+            return {
+                "bvid": "BV11gYd6UEPv", "aid": 123, "title": "合集",
+                "owner": "UP",
+                "pages": [
+                    {"page": 1, "cid": 101, "part": "开篇原理"},
+                    {"page": 2, "cid": 102, "part": "实测对比"},
+                ],
+            }
+
+        def get_subtitle_list(self, bvid, aid, cid, **kwargs):
+            if cid == 101:
+                return [{"lan": "ai-zh", "lan_doc": "中文", "subtitle_url": "https://example.com/p1"}]
+            return []
+
+        def fetch_subtitle(self, url, bvid):
+            return [{"from": 0.0, "to": 2.0, "content": "开篇内容"}]
+
+        def polite_sleep(self):
+            pass
+
+    multi_res = extract_one(
+        MultiPClient(), "https://www.bilibili.com/video/BV11gYd6UEPv/", ["txt"],
+        "all", ["zh"], tmp_path / "multip", lambda msg: None,
+        asr_engine=OkEngine(), audio_source=Source(),
+    )
+    assert multi_res["status"] == "ok"
+    assert [t["part"] for t in multi_res["track_results"]] == ["开篇原理", "实测对比"]
 
 
 def test_extract_reports_monotonic_asr_progress(tmp_path):
@@ -939,6 +1021,7 @@ def test_paraformer_engine_reports_model_and_batch_progress(tmp_path, monkeypatc
 
     assert engine.device == "cuda"
     assert engine._model.kwargs["device"] == "cuda"
+    assert engine._model.kwargs["disable_update"] is True
     assert segments[0].text == "你好"
     model_events = [event for event in events if event[0] == "model"]
     assert model_events[0][1] is None
@@ -946,6 +1029,54 @@ def test_paraformer_engine_reports_model_and_batch_progress(tmp_path, monkeypatc
     assert any("已处理" in event[2] for event in events
                if event[0] == "transcribe")
     assert events[-1][0] == "transcribe" and events[-1][1] == 1.0
+
+
+def test_paraformer_engine_handles_legacy_automodel_without_disable_update(tmp_path, monkeypatch):
+    import types
+    import biliscribe.asr as asr_module
+
+    class LegacyAutoModel:
+        def __init__(self, model, vad_model, punc_model, device):
+            self.device = device
+
+        def generate(self, **kwargs):
+            return [{"sentence_info": [{"text": "兼容旧版", "start": 0, "end": 1000}]}]
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    fake_funasr = types.ModuleType("funasr")
+    fake_funasr.AutoModel = LegacyAutoModel
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "funasr", fake_funasr)
+
+    engine = asr_module.ParaformerEngine()
+    segs = engine.transcribe(tmp_path / "audio.wav")
+    assert len(segs) == 1 and segs[0].text == "兼容旧版"
+
+
+def test_job_manager_reuses_paraformer_engine_across_asr_jobs(tmp_path, monkeypatch):
+    import biliscribe.service as service
+
+    monkeypatch.setenv("BILISCRIBE_ASR_ENABLED", "true")
+    created_engines = []
+
+    class DummyEngine:
+        def __init__(self, *, device="auto", model_id="paraformer-zh"):
+            self.device = device
+            self.model_id = model_id
+            created_engines.append(self)
+
+    monkeypatch.setattr(service, "ParaformerEngine", DummyEngine)
+    mgr = JobManager()
+    mgr._ensure_worker = lambda: None
+
+    mgr.create("https://www.bilibili.com/video/BV11gYd6UEPv/", out_dir=str(tmp_path), asr_enabled=True)
+    mgr.create("https://www.bilibili.com/video/BV1xx411c7mD/", out_dir=str(tmp_path), asr_enabled=True)
+
+    first_item = mgr._q.get_nowait()
+    second_item = mgr._q.get_nowait()
+    assert len(created_engines) == 1
+    assert first_item[7] is second_item[7]
 
 
 def test_job_manager_exposes_fractional_progress_before_link_finishes(

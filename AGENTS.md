@@ -14,6 +14,10 @@ Use the default labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 
 This repository uses a single-context domain document and ADRs at the repository root. See `docs/agents/domain.md`.
 
+### Design system
+
+Local Web UI layout, tokens, dark/light theming, motion physics, and component rules are defined in `DESIGN.md` at the repository root. Read `DESIGN.md` before changing files under `biliscribe/web/static/`.
+
 ## Engineering rules
 
 - The product extracts existing Bilibili CC/AI subtitle tracks and includes local ASR as a supported capability with optional dependencies, plus a stdio MCP interface.

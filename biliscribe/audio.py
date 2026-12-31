@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 from urllib.parse import parse_qs, urlparse
 
+from .api import UA
 from .asr import AudioProgressCallback
 
 
@@ -54,7 +57,11 @@ class BilibiliAudioSource:
                 "no_warnings": True,
                 "noprogress": True,
                 "cookiefile": str(cookie_file),
-                "http_headers": {"Referer": f"https://www.bilibili.com/video/{bvid}/"},
+                "http_headers": {
+                    "User-Agent": UA,
+                    "Referer": f"https://www.bilibili.com/video/{bvid}/",
+                    "Origin": "https://www.bilibili.com",
+                },
                 "max_filesize": self.max_audio_bytes,
                 "progress_hooks": [
                     lambda progress: self._progress_hook(
@@ -77,7 +84,17 @@ class BilibiliAudioSource:
             except ValueError:
                 raise
             except Exception as exc:
-                raise RuntimeError(f"B 站音频下载失败: {exc}") from exc
+                err_text = str(exc)
+                hint = ""
+                if (
+                    re.search(r"\b(403|567)\b", err_text)
+                    or "forbidden" in err_text.lower()
+                ):
+                    hint = (
+                        "（可能原因：海外或代理网络触发 B 站 CDN 拦截 403/567，或登录态失效；"
+                        "建议将 bilivideo.com / bilibili.com 设为直连或切回国内节点，或重新扫码登录 B 站后重试）"
+                    )
+                raise RuntimeError(f"B 站音频下载失败: {exc}{hint}") from exc
 
             audio_files = [path for path in work_dir.glob("source.*")
                            if path.is_file() and path != cookie_file]
@@ -203,9 +220,10 @@ class BilibiliAudioSource:
 
     def _netscape_cookies(self) -> str:
         lines = ["# Netscape HTTP Cookie File"]
+        expires = int(time.time()) + 180 * 86400
         for name, value in self.cookies.items():
             safe_value = str(value).replace("\r", "").replace("\n", "")
-            lines.append(f".bilibili.com\tTRUE\t/\tTRUE\t0\t{name}\t{safe_value}")
+            lines.append(f".bilibili.com\tTRUE\t/\tTRUE\t{expires}\t{name}\t{safe_value}")
         return "\n".join(lines) + "\n"
 
     @staticmethod

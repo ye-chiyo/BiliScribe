@@ -35,6 +35,12 @@ JOB_STATUS_LABELS = {
 }
 
 
+def is_asr_enabled() -> bool:
+    return os.environ.get("BILISCRIBE_ASR_ENABLED", "false").lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def _transcribe_with_progress(engine: AsrEngine, audio_path: Path,
                               progress_callback: Callable) -> list:
     try:
@@ -162,6 +168,9 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
     result = {"url": raw_url, "bvid": bvid, "title": info["title"],
               "owner": info["owner"], "pic": info.get("pic", ""),
               "duration": info.get("duration", 0),
+              "tname": info.get("tname", ""),
+              "desc": info.get("desc", ""),
+              "pubdate": info.get("pubdate", 0),
               "pages_total": total, "pages_done": 0, "tracks": 0,
               "files": [], "track_results": [],
               "track_errors": [],
@@ -221,9 +230,13 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 result["subtitle_absent_pages"].append(pno)
             page_written = False
             page_asr_empty = False
+            page_asr_failed = False
             if asr_engine is not None and audio_source is not None:
                 try:
-                    log(f"  {label}: 未发现可用字幕，开始下载音频并准备本地转写")
+                    if force_asr:
+                        log(f"  {label}: 已强制启用本地 ASR，开始下载音频并准备本地转写")
+                    else:
+                        log(f"  {label}: 未发现可用字幕，开始下载音频并准备本地转写")
                     report_page(0.12, "audio", f"正在准备 {label} 音频")
 
                     def audio_progress(fraction: float | None,
@@ -289,7 +302,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                         result["tracks"] += 1
                         result["sources"].append("asr")
                         result["track_results"].append({
-                            "status": "ok", "page": pno,
+                            "status": "ok", "page": pno, "part": page["part"],
                             "lan": "asr-zh", "lan_doc": "机器转写（普通话）",
                             "source": "asr", "files": track_files,
                             "body": body, "provenance": provenance,
@@ -301,13 +314,14 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                         page_asr_empty = True
                         log(f"  {label}: ASR 未检测到语音")
                 except Exception as exc:
+                    page_asr_failed = True
                     message = f"P{pno}: {exc}"
                     result["asr_errors"].append(message)
                     log(f"  {label}: 本地 ASR 失败: {exc}")
             else:
                 log(f"  {label}: 没有字幕轨道")
             if not page_written:
-                if force_asr and page_asr_empty:
+                if page_asr_empty:
                     result["asr_empty_pages"].append(pno)
                 else:
                     result["no_subtitle_pages"].append(pno)
@@ -402,7 +416,7 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
                 if source not in result["sources"]:
                     result["sources"].append(source)
                 result["track_results"].append({
-                    "status": "ok", "page": pno, "lan": lan,
+                    "status": "ok", "page": pno, "part": page["part"], "lan": lan,
                     "lan_doc": t.get("lan_doc", lan), "source": source,
                     "files": track_files, "body": body,
                 })
@@ -421,7 +435,19 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         if tracks and page_had_empty_body and pno not in result["empty_body_pages"]:
             result["empty_body_pages"].append(pno)
         result["pages_done"] += 1
-        report_page(1.0, "page_done", f"{label} 处理完成")
+        page_failed = (
+            track_lookup_error is not None
+            or (locals().get("page_asr_failed") is True)
+        )
+        if page_failed:
+            report_url(
+                last_progress[0],
+                "asr_error" if locals().get("page_asr_failed") else "error",
+                f"{label} 处理失败",
+                False,
+            )
+        else:
+            report_page(1.0, "page_done", f"{label} 处理完成")
         if idx < len(page_nos) - 1:
             client.polite_sleep()
 
@@ -455,7 +481,17 @@ def extract_one(client: BiliClient, raw_url: str, fmts: list[str],
         else:
             result["reason"] = "subtitle_absent"
             result["message"] = "字幕接口未返回 CC/AI 字幕轨。"
-    report_url(1.0, "done", "视频处理完成")
+    if result["status"] == "ok":
+        report_url(1.0, "done", "视频处理完成")
+    elif result["status"] == "partial":
+        report_url(1.0, "partial", result.get("message") or "部分完成")
+    else:
+        report_url(
+            last_progress[0],
+            result["status"],
+            result.get("message") or JOB_STATUS_LABELS.get(result["status"], "处理结束"),
+            False,
+        )
     return result
 
 
@@ -470,6 +506,17 @@ class JobManager:
         self.lock = threading.Lock()
         self._q: "queue.Queue[tuple]" = queue.Queue()
         self._worker_started = False
+        self._asr_engines: dict[tuple[str, str], AsrEngine] = {}
+
+    def _get_asr_engine(self, *, device: str = "auto",
+                        model_id: str = "paraformer-zh") -> AsrEngine:
+        key = (device.lower().strip(), model_id.strip())
+        with self.lock:
+            engine = self._asr_engines.get(key)
+            if engine is None:
+                engine = ParaformerEngine(device=device, model_id=model_id)
+                self._asr_engines[key] = engine
+            return engine
 
     def create(self, urls_text: str, fmts=None, pages_spec: str = "all",
                langs=None, out_dir: str | None = None, *,
@@ -480,8 +527,7 @@ class JobManager:
         urls = extract_urls(urls_text)
         if not urls:
             raise ValueError("未识别到有效的 B 站视频链接")
-        if (asr_enabled or force_asr) and os.environ.get("BILISCRIBE_ASR_ENABLED", "false").lower() not in {
-                "1", "true", "yes", "on"}:
+        if (asr_enabled or force_asr) and not is_asr_enabled():
             raise ValueError("本地 ASR 未启用；设置 BILISCRIBE_ASR_ENABLED=true")
         job_id = uuid.uuid4().hex[:12]
         out = Path(out_dir) if out_dir else OUTPUT_DIR
@@ -496,7 +542,7 @@ class JobManager:
             self.jobs[job_id] = job
             self._prune_locked()
         if (asr_enabled or force_asr) and asr_engine is None:
-            asr_engine = ParaformerEngine()
+            asr_engine = self._get_asr_engine()
         self._q.put((job, urls, formats, pages_spec,
                      langs or ["zh"], out, asr_enabled or force_asr,
                      asr_engine, audio_source, force_asr))

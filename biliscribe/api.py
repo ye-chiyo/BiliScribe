@@ -474,6 +474,8 @@ class BiliClient:
             "owner_mid": d["owner"].get("mid"),
             "duration": d["duration"], "tname": d.get("tname", ""),
             "pic": d.get("pic", ""),
+            "desc": d.get("desc", ""),
+            "pubdate": d.get("pubdate", 0),
             "pages": [{"page": p["page"], "cid": p["cid"], "part": p["part"],
                        "duration": p["duration"]} for p in d["pages"]],
         }

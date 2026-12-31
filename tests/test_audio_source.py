@@ -65,8 +65,12 @@ def test_bilibili_audio_is_downloaded_converted_and_cleaned(tmp_path, monkeypatc
         assert options["format"] == "bestaudio/best"
         assert options["noplaylist"] is True
         cookie_path = Path(options["cookiefile"])
-        assert "SESSDATA\tsecret" in cookie_path.read_text(encoding="utf-8")
-        assert "buvid3\tdevice" in cookie_path.read_text(encoding="utf-8")
+        cookie_text = cookie_path.read_text(encoding="utf-8")
+        assert "SESSDATA\tsecret" in cookie_text
+        assert "buvid3\tdevice" in cookie_text
+        assert "\tTRUE\t0\t" not in cookie_text
+        assert "Chrome/" in options["http_headers"]["User-Agent"]
+        assert options["http_headers"]["Origin"] == "https://www.bilibili.com"
         temp_path = wav.parent
 
     assert progress[0][0] == 0.5
@@ -326,4 +330,30 @@ def test_download_size_limit_cleans_temporary_files(tmp_path, monkeypatch):
                                page={"page": 1, "duration": 30}):
             pass
 
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "error_msg",
+    [
+        "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+        "ERROR: unable to download video data: HTTP Error 567: TencentEdgeOne",
+    ],
+)
+def test_audio_download_403_and_567_surface_friendly_hint(tmp_path, error_msg):
+    class BlockedYDL(FakeYDL):
+        def extract_info(self, url, download):
+            raise RuntimeError(error_msg)
+
+    source = BilibiliAudioSource(
+        cookies={"SESSDATA": "secret"},
+        temp_dir=tmp_path,
+        ydl_factory=lambda options: BlockedYDL(options, []),
+    )
+    with pytest.raises(RuntimeError) as raised:
+        with source.open_audio(bvid="BV123", aid=456, page={"page": 1, "duration": 30}):
+            pass
+    msg = str(raised.value)
+    assert "bilivideo.com" in msg
+    assert "国内节点" in msg
     assert list(tmp_path.iterdir()) == []

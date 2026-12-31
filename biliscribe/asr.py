@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import inspect
 from pathlib import Path
 import time
 from typing import Callable, Iterator, Mapping, Optional, Protocol
@@ -112,12 +113,29 @@ class ParaformerEngine:
             progress_callback, "model",
             f"正在加载本地识别模型（{self.device.upper()}，首次运行可能需要下载）",
         )
-        self._model = AutoModel(
-            model=self.model_id,
-            vad_model="fsmn-vad",
-            punc_model="ct-punc",
-            device=self.device,
-        )
+        auto_model_kwargs = {
+            "model": self.model_id,
+            "vad_model": "fsmn-vad",
+            "punc_model": "ct-punc",
+            "device": self.device,
+        }
+        try:
+            sig = inspect.signature(AutoModel)
+            accepts_disable_update = any(
+                p.name == "disable_update" or p.kind is inspect.Parameter.VAR_KEYWORD
+                for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_disable_update = True
+        if accepts_disable_update:
+            auto_model_kwargs["disable_update"] = True
+        try:
+            self._model = AutoModel(**auto_model_kwargs)
+        except TypeError:
+            if "disable_update" not in auto_model_kwargs:
+                raise
+            auto_model_kwargs.pop("disable_update", None)
+            self._model = AutoModel(**auto_model_kwargs)
         self._emit(progress_callback, "model", "本地识别模型已就绪", 1.0)
         return self._model
 
