@@ -1231,3 +1231,53 @@ def test_frontend_static_regression_contracts():
     assert "backdrop-filter: blur(6px)" in css
     assert "themeIconSpinInDark" in css
     assert "ai-lbl-short" in html_src
+
+    # Option A two-page editorial workbench contracts
+    assert 'id="pageSwitch"' in html_src
+    assert 'id="mobilePageSwitchWrap"' in html_src
+    assert "isDualPageReportActive" in js
+    assert "renderOverviewPage" in js
+    assert "renderClaimsPage" in js
+    assert "ov.thesis_statement" in js
+    assert ".editorial-card" in css
+    assert ".editorial-card::before" not in css
+    assert ".thesis-spotlight" in css
+    assert ".claims-list-panel" in css
+
+
+def test_thesis_statement_parsing_and_legacy_report_compatibility():
+    inp = _sample_input()
+    _, cov = build_audit_prompt(inp)
+
+    # 1) New report with explicit thesis_statement
+    with_thesis = json.loads(_sample_json_output())
+    with_thesis["overview"]["thesis_statement"] = "该产品能让任意手机续航翻倍且完全零发热。"
+    rep_new = parse_audit_output(
+        json.dumps(with_thesis, ensure_ascii=False),
+        audit_input=inp,
+        engine_id="codex",
+        strictness="balanced",
+        coverage=cov,
+        duration_seconds=2.0,
+        tool_calls=2,
+    )
+    assert rep_new["overview"]["thesis_statement"] == "该产品能让任意手机续航翻倍且完全零发热。"
+    assert "视频核心主张" in render_report_markdown(rep_new)
+    assert "该产品能让任意手机续航翻倍且完全零发热。" in render_report_html(rep_new)
+
+    # 2) Legacy report missing thesis_statement and key_points remains valid and exports cleanly
+    legacy_payload = json.loads(_sample_json_output())
+    legacy_payload.pop("key_points", None)
+    rep_legacy = parse_audit_output(
+        json.dumps(legacy_payload, ensure_ascii=False),
+        audit_input=inp,
+        engine_id="codex",
+        strictness="balanced",
+        coverage=cov,
+        duration_seconds=2.0,
+        tool_calls=2,
+    )
+    assert rep_legacy["overview"]["thesis_statement"] == ""
+    assert rep_legacy["key_points"] == []
+    assert "视频核心主张" not in render_report_markdown(rep_legacy)
+    assert "含 1 处明确虚假信息与 1 处误导性夸大" in render_report_html(rep_legacy)

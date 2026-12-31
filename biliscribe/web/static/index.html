@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BiliScribe · 证据双栏字幕提取与 AI 核查工作台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%23181C28'/%3E%3Cpath d='M6 9h16M6 14h10M6 19h12' stroke='%23F5F2EB' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='20.5' cy='16.5' r='2.8' fill='%23E6BC7B'/%3E%3C/svg%3E">
+<title>BiliScribe · 冰川电光蓝满屏双页社论工作台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%23181C28'/%3E%3Cpath d='M6 9h16M6 14h10M6 19h12' stroke='%23F5F8FC' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='20.5' cy='16.5' r='2.8' fill='%2360A5FA'/%3E%3C/svg%3E">
 <script>
 (function(){
   var pref = 'dark';
@@ -31,7 +31,7 @@
       <span class="brand-squircle" aria-hidden="true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M5 7h14M5 12h9M5 17h11"/>
-          <circle cx="18" cy="14.5" r="2.5" fill="#E6BC7B" stroke="none"/>
+          <circle cx="18" cy="14.5" r="2.5" fill="#60A5FA" stroke="none"/>
         </svg>
       </span>
       <span>BiliScribe</span>
@@ -179,8 +179,15 @@
     </div>
   </div>
 
-  <!-- 右侧入口：历史抽屉 / B站登录态 / 本地引擎设置 -->
+  <!-- 右侧入口：双页切换胶囊（仅 AI 核查报告态显示） / 历史抽屉 / B站登录态 / 本地引擎设置 -->
   <div class="top-ops">
+    <nav class="page-switch" id="pageSwitch" aria-label="核查视图切换" hidden>
+      <button type="button" class="page-seg active tactile" data-report-page="overview" aria-pressed="true">总览</button>
+      <button type="button" class="page-seg tactile" data-report-page="claims" aria-pressed="false">
+        <span>分论点</span>
+        <span class="seg-cnt tnum" id="pageSwitchClaimsCnt">0</span>
+      </button>
+    </nav>
     <button type="button" class="soft-btn btn-panel tactile" id="openHistoryBtn" title="打开本地 AI 核查历史抽屉">
       <svg class="panel-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       <span>历史</span>
@@ -193,6 +200,17 @@
     </button>
   </div>
 </header>
+
+<!-- 窄屏吸顶双页切换栏（≤760px 且仅 AI 核查报告态显示） -->
+<div class="mobile-page-switch-wrap" id="mobilePageSwitchWrap" hidden>
+  <nav class="page-switch" id="mobilePageSwitch" aria-label="移动端核查视图切换">
+    <button type="button" class="page-seg active tactile" data-report-page="overview" aria-pressed="true">总览</button>
+    <button type="button" class="page-seg tactile" data-report-page="claims" aria-pressed="false">
+      <span>分论点</span>
+      <span class="seg-cnt tnum" id="mobilePageSwitchClaimsCnt">0</span>
+    </button>
+  </nav>
+</div>
 
 <!-- 主舞台（最大宽度 1280px） -->
 <main class="stage" id="stage"></main>
@@ -246,7 +264,7 @@
       <div class="settings-sec-row">
         <div>
           <div class="settings-sec-title">界面外观主题</div>
-          <div class="settings-sec-desc">默认午夜墨蓝暗色，可随时切换暖象牙浅色或跟随系统</div>
+          <div class="settings-sec-desc">默认午夜墨蓝暗色，可随时切换冰纸浅色或跟随系统</div>
         </div>
         <div class="theme-seg" id="settingsThemeSeg" role="group" aria-label="界面外观主题">
           <button type="button" class="seg-chip tactile" data-theme-pref="dark" aria-pressed="true">深色默认</button>

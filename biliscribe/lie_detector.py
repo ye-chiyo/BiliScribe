@@ -119,12 +119,19 @@ AUDIT_OUTPUT_SCHEMA: dict[str, Any] = {
         "overview": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["risk_level", "verdict_title", "summary", "methodology_note"],
+            "required": [
+                "risk_level",
+                "thesis_statement",
+                "verdict_title",
+                "summary",
+                "methodology_note",
+            ],
             "properties": {
                 "risk_level": {
                     "type": "string",
                     "enum": ["low", "caution", "high", "insufficient"],
                 },
+                "thesis_statement": {"type": "string"},
                 "verdict_title": {"type": "string"},
                 "summary": {"type": "string"},
                 "methodology_note": {"type": "string"},
@@ -551,6 +558,12 @@ def build_audit_prompt(
 - 覆盖说明：{coverage['note']}
 
 ## 五、输出格式要求（严格 JSON）
+字段分工说明：
+- `overview.thesis_statement`：**视频核心主张**——用一句清晰完整的中文客观提炼视频 UP 主提出的核心立场/中心论点（仅概括视频主张本身，不夹带核查评判）。
+- `overview.verdict_title`：**整片裁决一句话回答**——直截了当地回答该视频总体是否可信（例如：“技术方向判断成立，但核心量产时间表与替代幅度明显失实”）。
+- `overview.summary`：**AI 核查总评**——用 2～4 句精炼说明视频哪些判断成立、哪些地方失实或夸大以及缺失了哪些关键前提。
+- `key_points`：**视频内容总结**——建议提炼 3 条覆盖视频主要结构/时间段的要点（每条含简洁标题、`summary` 简述、`timestamp` 时间点或时间段及 `quote` 原话）。
+
 请**只输出一个合法 JSON 对象**（不要额外寒暄，不要省略字段），完全符合以下 JSON Schema：
 
 ```json
@@ -742,6 +755,7 @@ def parse_audit_output(
                 "risk_level": "insufficient",
                 "risk_label": "原始深度核查报告（未按 JSON 格式化）",
                 "risk_tone": "cyan",
+                "thesis_statement": "",
                 "verdict_title": "本地引擎已完成深度核查（Markdown 降级展示）",
                 "summary": "本地 AI 引擎未严格返回 JSON Schema，已完整保留其原始 Markdown 研究报告供阅读与导出。",
                 "methodology_note": fallback_note,
@@ -863,6 +877,7 @@ def parse_audit_output(
             "risk_level": risk_level,
             "risk_label": rmeta["label"],
             "risk_tone": rmeta["tone"],
+            "thesis_statement": str(ov_raw.get("thesis_statement") or "").strip(),
             "verdict_title": str(ov_raw.get("verdict_title") or rmeta["label"]).strip(),
             "summary": str(ov_raw.get("summary") or "").strip(),
             "methodology_note": methodology_note,
@@ -1037,6 +1052,9 @@ def render_report_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- **自定义关注点**：{meta['focus_note']}")
 
     lines.extend(["", "## 整片可信度总评", "", f"**{ov.get('verdict_title', '')}**", ""])
+    if ov.get("thesis_statement"):
+        lines.append(f"> **视频核心主张**：{ov['thesis_statement']}")
+        lines.append("")
     if ov.get("summary"):
         lines.append(ov["summary"])
         lines.append("")
@@ -1294,6 +1312,12 @@ def render_report_html(report: dict[str, Any]) -> str:
         if verdict_title_text
         else ""
     )
+    thesis_stmt_text = str(ov.get("thesis_statement") or "").strip()
+    thesis_stmt_html = (
+        f'<div class="quote"><b>视频核心主张：</b>{esc(thesis_stmt_text)}</div>'
+        if thesis_stmt_text
+        else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1333,6 +1357,7 @@ def render_report_html(report: dict[str, Any]) -> str:
     <div>{pill(ov.get('risk_label') or ov.get('verdict_title', ''), ov.get('risk_tone', 'slate'))}</div>
     <h1>{esc(meta.get('title') or '未命名视频')}</h1>
     {verdict_title_html}
+    {thesis_stmt_html}
     <p>{esc(ov.get('summary') or '')}</p>
     <div class="stats">{stats_html}</div>
     <div class="meta">

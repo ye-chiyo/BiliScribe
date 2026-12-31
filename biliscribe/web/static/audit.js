@@ -72,6 +72,65 @@
     }
   }
 
+  function displayUrlPath(u) {
+    try {
+      var parsed = new URL(u);
+      var host = parsed.hostname.replace(/^www\./, "");
+      var path = (parsed.pathname || "").replace(/\/+$/, "");
+      var combined = host + (path && path !== "/" ? path : "");
+      return combined.length > 56 ? (combined.slice(0, 53) + "…") : combined;
+    } catch (e) {
+      return hostOf(u);
+    }
+  }
+
+  function stripOuterQuotes(text) {
+    var s = String(text || "").trim();
+    if ((s.startsWith("“") && s.endsWith("”")) || (s.startsWith('"') && s.endsWith('"')) || (s.startsWith("「") && s.endsWith("」"))) {
+      return s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
+  function renderJudgmentHtml(text) {
+    var raw = String(text || "").trim();
+    if (!raw) return "";
+    // Protect inline code spans first so semantic highlight never splits code tokens
+    var codeSlots = [];
+    var safe = esc(raw).replace(/`([^`\n]+)`/g, function (_, code) {
+      var key = "\uE000CODE" + codeSlots.length + "\uE001";
+      codeSlots.push('<code class="inline-code">' + code + "</code>");
+      return key;
+    });
+
+    // Conservative semantic highlights (at most 1 span per tone, avoiding nested/overlapping tags)
+    var clauses = safe.split(/([，。；！？])/);
+    var used = { green: false, red: false, amber: false };
+    var greenRe = /(准确指出|物理优势|确实成立|已有公开|基本成立|符合事实|有据支持|真实交付|证据充分)/;
+    var redRe = /(明显失实|虚假信息|严重失实|直接矛盾|并夸大为|大规模普及|缺乏依据|违背常识|明显错误|与事实相悖|彻底淘汰|完全零发热)/;
+    var amberRe = /(整体结论偏乐观|缺少关键|需限定|前提缺失|低估了|以偏概全|过于绝对|省略了|需谨慎)/;
+
+    for (var i = 0; i < clauses.length; i += 2) {
+      var seg = clauses[i];
+      if (!seg || seg.length < 6 || seg.length > 42 || seg.indexOf("\uE000") >= 0) continue;
+      if (!used.red && redRe.test(seg)) {
+        clauses[i] = '<span class="hl-red">' + seg + "</span>";
+        used.red = true;
+      } else if (!used.green && greenRe.test(seg)) {
+        clauses[i] = '<span class="hl-green">' + seg + "</span>";
+        used.green = true;
+      } else if (!used.amber && amberRe.test(seg)) {
+        clauses[i] = '<span class="hl-amber">' + seg + "</span>";
+        used.amber = true;
+      }
+    }
+    var out = clauses.join("");
+    for (var k = 0; k < codeSlots.length; k++) {
+      out = out.replace("\uE000CODE" + k + "\uE001", function () { return codeSlots[k]; });
+    }
+    return out;
+  }
+
   function isValidTimestamp(ts) {
     var raw = String(ts || "").trim();
     if (!/^\d{1,2}:\d{2}(?::\d{2})?$/.test(raw)) return false;
@@ -239,6 +298,7 @@
     auditError: null,
     lastAuditRequest: null,
     currentReport: null,
+    reportPage: "overview", // 'overview' | 'claims'
     claimFilter: "all",
     selectedClaimIdx: 0,
     rhetoricOpen: false,
@@ -644,6 +704,48 @@
     if ($("cmdIdleRow")) $("cmdIdleRow").style.display = isRunning ? "none" : "flex";
     if ($("cmdLiveRow")) $("cmdLiveRow").style.display = isRunning ? "flex" : "none";
     if (isRunning) updateLiveCommandCapsule();
+    syncPageSwitchUI();
+  }
+
+  function isDualPageReportActive() {
+    return state.mode === "report"
+      && state.aiEnabled
+      && !!state.currentReport
+      && state.currentReport.parse_mode !== "markdown_fallback";
+  }
+
+  function syncPageSwitchUI() {
+    var active = isDualPageReportActive();
+    var claimsCnt = active ? ((state.currentReport.claims || []).length) : 0;
+    var desktopSw = $("pageSwitch");
+    var mobileWrap = $("mobilePageSwitchWrap");
+    if (desktopSw) desktopSw.hidden = !active;
+    if (mobileWrap) mobileWrap.hidden = !active;
+    if ($("pageSwitchClaimsCnt")) $("pageSwitchClaimsCnt").textContent = String(claimsCnt);
+    if ($("mobilePageSwitchClaimsCnt")) $("mobilePageSwitchClaimsCnt").textContent = String(claimsCnt);
+
+    document.querySelectorAll("[data-report-page]").forEach(function (btn) {
+      var p = btn.getAttribute("data-report-page");
+      var on = p === state.reportPage;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function switchReportPage(page, opts) {
+    opts = opts || {};
+    var next = page === "claims" ? "claims" : "overview";
+    if (!isDualPageReportActive()) return;
+    var changed = state.reportPage !== next;
+    state.reportPage = next;
+    syncPageSwitchUI();
+    if (changed || opts.force) {
+      renderStage();
+      if (!opts.noScroll) {
+        var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+      }
+    }
   }
 
   function updateLiveCommandCapsule() {
@@ -1206,6 +1308,7 @@
     opts = opts || {};
     state.auditError = null;
     state.currentReport = report;
+    state.reportPage = opts.page === "claims" ? "claims" : "overview";
     state.claimFilter = "all";
     state.selectedClaimIdx = 0;
     state.rhetoricOpen = false;
@@ -1242,21 +1345,29 @@
 
   function claimConfScore(verdict) {
     var map = {
-      supported: 94,
-      partially_supported: 74,
+      supported: 92,
+      partially_supported: 68,
       insufficient_evidence: 50,
-      conflicting_evidence: 42,
-      misleading_exaggeration: 34,
-      false_claim: 12
+      conflicting_evidence: 44,
+      misleading_exaggeration: 48,
+      false_claim: 18
     };
     return map[verdict] != null ? map[verdict] : 50;
   }
 
-  function bucketColor(bucket) {
-    if (bucket === "false") return "var(--red-dot)";
-    if (bucket === "caution") return "var(--amber-dot)";
-    if (bucket === "credible") return "var(--green-dot)";
-    return "var(--muted)";
+  function overallCredibilityScore(claims) {
+    if (!claims || !claims.length) return null;
+    var sum = 0;
+    claims.forEach(function (c) { sum += claimConfScore(c.verdict); });
+    return Math.round(sum / claims.length);
+  }
+
+  function countTotalEvidence(claims) {
+    var total = 0;
+    (claims || []).forEach(function (c) {
+      total += (c.evidence && c.evidence.length) ? c.evidence.length : 0;
+    });
+    return total;
   }
 
   function riskBadgeClass(riskLevel) {
@@ -1264,14 +1375,6 @@
     if (riskLevel === "caution") return "caution";
     if (riskLevel === "low") return "credible";
     return "neutral";
-  }
-
-  function riskShortLabel(riskLevel, supportedCount, totalClaims) {
-    if (totalClaims === 0) return "暂无可核查主张";
-    if (riskLevel === "high") return "存疑 / 失实";
-    if (riskLevel === "caution") return "需警惕限定";
-    if (riskLevel === "low") return "基本成立";
-    return "暂难定论";
   }
 
   function computeBucketCounts(claims) {
@@ -1283,11 +1386,29 @@
     return out;
   }
 
-  function renderTsChip(ts, extraCls) {
+  function riskStampText(riskLevel, bCounts, totalClaims) {
+    if (!totalClaims) return "暂无可核查主张";
+    if (riskLevel === "high") {
+      return bCounts.false ? "存在失实 · 需高度警惕" : "高风险 · 明显夸大";
+    }
+    if (riskLevel === "caution") return "部分可信 · 需限定前提";
+    if (riskLevel === "low") return "整体可信 · 证据充分";
+    return "暂难定论 · 证据不足";
+  }
+
+  function bucketShortLabel(bucket) {
+    if (bucket === "false") return "不可信";
+    if (bucket === "caution") return "需限定";
+    if (bucket === "credible") return "可信";
+    return "证据不足";
+  }
+
+  function renderTsChip(ts, extraCls, prefix) {
     var raw = String(ts || "").trim();
     if (!raw) return "";
+    var label = (prefix ? (prefix + " ") : "") + raw;
     if (isValidTimestamp(raw)) {
-      return '<button type="button" class="ts-chip clickable tnum' + (extraCls ? " " + extraCls : "") + '" data-jump-ts="' + esc(raw) + '" title="点击在原字幕中定位此时间点">' + esc(raw) + "</button>";
+      return '<button type="button" class="ts-chip clickable tnum' + (extraCls ? " " + extraCls : "") + '" data-jump-ts="' + esc(raw) + '" title="点击在原字幕中定位此时间点">' + esc(label) + "</button>";
     }
     return '<span class="ts-chip static' + (extraCls ? " " + extraCls : "") + '">' + esc(raw) + "</span>";
   }
@@ -1845,133 +1966,146 @@
     }
   }
 
-  /* --- D. Editorial Master-Detail Verdict Room (AI Audit Report) --- */
-  function buildSpectrumHtml(bCounts, total) {
+  /* --- D. Two-Page Editorial Verdict Workbench (Overview + Claims & Evidence) --- */
+  function buildOverviewSpectrumHtml(bCounts, total) {
     if (!total) return '<div class="spectrum-bar"></div>';
     var segs = [];
-    if (bCounts.false) segs.push('<span class="spectrum-seg" style="width:' + (bCounts.false / total * 100) + '%;background:var(--red-dot)"></span>');
-    if (bCounts.caution) segs.push('<span class="spectrum-seg" style="width:' + (bCounts.caution / total * 100) + '%;background:var(--amber-dot)"></span>');
-    if (bCounts.neutral) segs.push('<span class="spectrum-seg" style="width:' + (bCounts.neutral / total * 100) + '%;background:var(--muted)"></span>');
-    if (bCounts.credible) segs.push('<span class="spectrum-seg" style="width:' + (bCounts.credible / total * 100) + '%;background:var(--green-dot)"></span>');
-    return '<div class="spectrum-bar">' + segs.join("") + "</div>";
+    if (bCounts.credible) segs.push('<div class="spec-seg credible" style="width:' + (bCounts.credible / total * 100) + '%"></div>');
+    if (bCounts.caution) segs.push('<div class="spec-seg caution" style="width:' + (bCounts.caution / total * 100) + '%"></div>');
+    if (bCounts.neutral) segs.push('<div class="spec-seg neutral" style="width:' + (bCounts.neutral / total * 100) + '%"></div>');
+    if (bCounts.false) segs.push('<div class="spec-seg false" style="width:' + (bCounts.false / total * 100) + '%"></div>');
+    return '<div class="spectrum-bar" role="img" aria-label="可信度分布光谱条">' + segs.join("") + "</div>";
   }
 
-  function buildCredNoteHtml(bCounts, total) {
-    if (!total) return "本次未提取出需标红的可核查事实主张。";
+  function buildOverviewLegendHtml(bCounts, total) {
+    if (!total) return "";
+    var pills = [];
+    if (bCounts.credible) {
+      var gPct = Math.round(bCounts.credible / total * 100);
+      pills.push('<span class="spec-pill g"><i></i>可信 ' + bCounts.credible + " 条 (" + gPct + "%)</span>");
+    }
+    if (bCounts.caution) {
+      var aPct = Math.round(bCounts.caution / total * 100);
+      pills.push('<span class="spec-pill a"><i></i>需限定 / 夸大 ' + bCounts.caution + " 条 (" + aPct + "%)</span>");
+    }
+    if (bCounts.neutral) {
+      var nPct = Math.round(bCounts.neutral / total * 100);
+      pills.push('<span class="spec-pill n"><i></i>证据不足 ' + bCounts.neutral + " 条 (" + nPct + "%)</span>");
+    }
+    if (bCounts.false) {
+      var rPct = Math.round(bCounts.false / total * 100);
+      pills.push('<span class="spec-pill r"><i></i>不可信 ' + bCounts.false + " 条 (" + rPct + "%)</span>");
+    }
+    return '<div class="spec-items tnum">' + pills.join("") + "</div>";
+  }
+
+  function buildCredSummaryPlain(bCounts, total) {
+    if (!total) return "本次未拆解出需标红的可核查硬事实主张";
     var parts = [];
-    if (bCounts.false) parts.push("<b>" + bCounts.false + " 项虚假</b>");
-    if (bCounts.caution) parts.push("<b>" + bCounts.caution + " 项需限定/夸大</b>");
-    if (bCounts.neutral) parts.push("<b>" + bCounts.neutral + " 项证据不足</b>");
-    if (bCounts.credible) parts.push("<b>" + bCounts.credible + " 项有据支持</b>");
-    return "共核查 " + total + " 项核心论点：" + parts.join("、") + "。";
+    if (bCounts.credible) parts.push(bCounts.credible + " 条可信");
+    if (bCounts.caution) parts.push(bCounts.caution + " 条需限定");
+    if (bCounts.neutral) parts.push(bCounts.neutral + " 条证据不足");
+    if (bCounts.false) parts.push(bCounts.false + " 条不可信");
+    return "核查结果包含 " + parts.join("、");
   }
 
-  function renderReaderHtml(report, claim, animate) {
-    if (!claim) {
-      return '<div style="padding:28px;color:var(--sub);font-size:13.5px;">当前筛选下暂无对应论点。</div>';
+  function overviewSourceBadgeHtml(meta) {
+    if (!meta) return "";
+    if (meta.source === "asr") {
+      var p = formatAsrProvenance(meta.provenance);
+      var asrBits = ["本地 ASR 转写"];
+      if (p && p.shortModel) asrBits.push(p.shortModel);
+      if (p && p.device) asrBits.push(p.device);
+      asrBits.push("已核查");
+      return '<span class="cyan-pill asr tnum">' + esc(asrBits.join(" · ")) + "</span>";
     }
-    var bucket = claimBucket(claim.verdict);
-    var conf = claimConfScore(claim.verdict);
-    var barCol = bucketColor(bucket);
-    var tsHtml = renderTsChip(claim.timestamp);
-
-    // Inline Transcript Context Box
-    var segs = report.transcript || [];
-    var ctxHtml = "";
-    var targetSec = parseTsSec(claim.timestamp);
-    if (segs.length && targetSec >= 0) {
-      var bestIdx = 0;
-      var bestDiff = 1e9;
-      segs.forEach(function (s, i) {
-        var d = Math.abs((Number(s.from) || 0) - targetSec);
-        if (d < bestDiff) { bestDiff = d; bestIdx = i; }
-      });
-      var start = Math.max(0, bestIdx - 1);
-      var end = Math.min(segs.length, bestIdx + 2);
-      ctxHtml = segs.slice(start, end).map(function (s, off) {
-        var hit = (start + off) === bestIdx;
-        return '<div class="ctx-row' + (hit ? " focus" : "") + '"><span class="ts tnum">' + esc(s.timestamp || fmtTsSec(s.from)) + "</span><span>" + esc(s.content) + "</span></div>";
-      }).join("");
-    } else if (claim.original_quote) {
-      ctxHtml = '<div class="ctx-row focus"><span class="ts">' + esc(claim.timestamp || "原话") + "</span><span>" + esc(claim.original_quote) + "</span></div>";
-    } else {
-      ctxHtml = '<div style="padding:8px 10px;font-size:12.5px;color:var(--sub);">该论点未绑定具体时间轴原句。</div>';
-    }
-
-    var evs = claim.evidence || [];
-    var evHtml = evs.length
-      ? evs.map(function (ev) {
-          var href = safeUrl(ev.url);
-          var host = href ? hostOf(href) : "";
-          var sub = [ev.publisher, ev.date].filter(Boolean).join(" · ");
-          var hpWarn = ev.is_homepage_only ? '<span class="home-warn">仅站点主页，非具体原文</span>' : "";
-          var noteParts = [];
-          if (ev.chinese_explanation) noteParts.push(renderInlineCode(ev.chinese_explanation));
-          if (ev.excerpt && ev.excerpt !== ev.chinese_explanation) noteParts.push("原文：" + renderInlineCode(ev.excerpt));
-          var inner = '<div class="ev-main">'
-            + '<div class="ev-title"><span>' + esc(ev.title || href || "参考来源") + "</span>" + hpWarn + "</div>"
-            + (sub ? '<div class="ev-meta">' + esc(sub) + "</div>" : "")
-            + (noteParts.length ? '<div class="ev-note">' + noteParts.join(" · ") + "</div>" : "")
-            + "</div>"
-            + (host ? '<span class="ev-host">' + esc(host) + ' <span class="ext-arrow" aria-hidden="true">↗</span></span>' : "");
-
-          if (href) {
-            return '<a class="ev-card tactile" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + inner + "</a>";
-          }
-          return '<div class="ev-card static-card">' + inner + "</div>";
-        }).join("")
-      : '<div style="padding:12px 14px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);font-size:12.5px;color:var(--sub);">本次未附带外部在线一手页面链接。</div>';
-
-    return '<div class="' + (animate ? "reader-animate" : "") + '" style="display:flex;flex-direction:column;gap:16px;">'
-      + '<div>'
-      + '<div class="reader-top">'
-      + '<span class="v-badge ' + bucket + '"><i></i>裁决结论：' + esc(claim.verdict_label || claim.verdict) + "</span>"
-      + tsHtml
-      + "</div>"
-      + '<h2 class="reader-title">' + esc(claim.claim_text) + "</h2>"
-      + (claim.one_line_verdict ? '<p class="reader-one-line">' + renderInlineCode(claim.one_line_verdict) + "</p>" : "")
-      + (claim.reasoning ? '<p class="reader-why">' + renderInlineCode(claim.reasoning) + "</p>" : "")
-      + (claim.context_conditions ? '<div class="reader-cond"><b>适用语境与限制：</b>' + renderInlineCode(claim.context_conditions) + "</div>" : "")
-      + "</div>"
-      + '<div class="conf-strip">'
-      + '<span style="font-size:12px;font-weight:600;color:var(--sub);">可信度评估</span>'
-      + '<div class="conf-track"><div class="conf-fill" style="width:' + conf + "%;background:" + barCol + '"></div></div>'
-      + '<strong class="tnum" style="font-size:13px;">' + conf + "%</strong>"
-      + "</div>"
-      + '<div>'
-      + '<div class="sec-hd">'
-      + "<h3>原字幕上下文对照（自动定位前后文）</h3>"
-      + (segs.length ? '<button type="button" class="soft-btn rect btn-panel tactile" id="openFullSubBtn" style="height:26px;font-size:11.5px;">' + ICON_SUBS + "<span>查看完整原字幕</span></button>" : "")
-      + "</div>"
-      + '<div class="ctx-box">' + ctxHtml + "</div>"
-      + "</div>"
-      + '<div>'
-      + '<div class="sec-hd"><h3>外部权威证据链（' + evs.length + " 条）</h3></div>"
-      + '<div class="ev-list">' + evHtml + "</div>"
-      + "</div>"
-      + "</div>";
+    var srcLbl = meta.source === "ai_subtitle"
+      ? "B站 AI 字幕"
+      : (meta.source === "cc" ? "B站 CC 字幕" : (meta.lan_doc || meta.lan || "视频字幕"));
+    return '<span class="cyan-pill">' + esc(srcLbl + " · 已核查") + "</span>";
   }
 
   function renderReportStage(stage, report) {
+    if (report.parse_mode === "markdown_fallback") {
+      renderMarkdownFallbackStage(stage, report);
+      return;
+    }
+    if (state.reportPage === "claims") {
+      renderClaimsPage(stage, report);
+      return;
+    }
+    renderOverviewPage(stage, report);
+  }
+
+  function renderMarkdownFallbackStage(stage, report) {
+    var meta = report.meta || {};
+    var ov = report.overview || {};
+    var rid = encodeURIComponent(report.id || "");
+    var hasTranscript = !!(report.transcript && report.transcript.length);
+    var exportLinksHtml = report.id
+      ? '<a class="soft-btn rect btn-export tactile" href="/api/audit/history/' + rid + '/export?fmt=md">' + ICON_DOWNLOAD + "<span>导出 MD</span></a>"
+        + '<a class="soft-btn rect btn-export tactile" href="/api/audit/history/' + rid + '/export?fmt=html">' + ICON_DOWNLOAD + "<span>导出 HTML</span></a>"
+      : "";
+
+    stage.innerHTML = '<section class="overview-stage page-animate">'
+      + '<article class="editorial-card">'
+      + '<div class="ov-subject-bar">'
+      + '<div class="ov-subject-left">'
+      + '<h1 class="ov-subject-title">' + esc(meta.title || "未命名视频") + "</h1>"
+      + '<div class="ov-subject-meta">'
+      + [meta.owner ? ("UP 主：" + meta.owner) : "", meta.duration ? ("时长 " + fmtDur(meta.duration)) : "", meta.bvid || ""].filter(Boolean).map(esc).join('<span class="ov-meta-sep">·</span>')
+      + "</div></div>"
+      + '<div class="ov-subject-right">'
+      + overviewSourceBadgeHtml(meta)
+      + '<div class="ov-quick-ops">'
+      + (hasTranscript ? '<button type="button" class="soft-btn rect btn-panel tactile" id="bannerSubBtn">' + ICON_SUBS + "<span>原字幕全文</span></button>" : "")
+      + '<button type="button" class="soft-btn rect btn-copy tactile" id="bannerCopyPkgBtn">' + ICON_COPY + '<span class="copy-lbl">复制核查包</span></button>'
+      + exportLinksHtml
+      + "</div></div></div>"
+      + '<div class="aux-card"><div class="aux-card-hd">原始深度核查报告（Markdown 降级展示）</div>'
+      + '<pre class="raw-md-box">' + esc(report.raw_markdown || "") + "</pre></div>"
+      + "</article></section>";
+    bindBannerActions(report, null);
+  }
+
+  /* --- Page 1: Full-Presence Editorial Overview (4 Core Modules, ZERO Evidence List) --- */
+  function renderOverviewPage(stage, report) {
     var meta = report.meta || {};
     var ov = report.overview || {};
     var claimsAll = report.claims || [];
     var bCounts = computeBucketCounts(claimsAll);
     var totalClaims = claimsAll.length;
-    var supportedTotal = (bCounts.credible || 0) + (report.counts && report.counts.partially_supported ? report.counts.partially_supported : 0);
+    var totalEvidence = countTotalEvidence(claimsAll);
+    var credScore = overallCredibilityScore(claimsAll);
     var rid = encodeURIComponent(report.id || "");
 
     var riskCls = riskBadgeClass(ov.risk_level);
-    var bannerRiskCls = ov.risk_level === "high" ? " risk-high"
-      : (ov.risk_level === "caution" ? " risk-caution"
-        : (ov.risk_level === "insufficient" ? " risk-insufficient" : ""));
+    var heroRiskCls = ov.risk_level === "high" ? " risk-high"
+      : (ov.risk_level === "low" ? " risk-low"
+        : (ov.risk_level === "insufficient" ? " risk-insufficient" : " risk-caution"));
 
-    // Put concise verdict_title as serif focal quote; fallback to summary without duplicating
+    // Backward-compatible mapping: prefer thesis_statement, fall back to verdict_title / summary
+    var rawThesis = String(ov.thesis_statement || "").trim();
     var rawTitle = String(ov.verdict_title || "").trim();
     var rawSummary = String(ov.summary || "").trim();
     var thesisQuoteText = rawTitle || rawSummary || "已完成本次视频字幕核查。";
-    var summaryBodyText = (rawSummary && rawSummary !== thesisQuoteText) ? rawSummary : "";
-    var needsSummaryToggle = summaryBodyText.length > 96;
+    if (rawThesis) thesisQuoteText = rawThesis;
+    thesisQuoteText = stripOuterQuotes(thesisQuoteText);
+
+    // One-line answer to "is it credible?" (avoid duplicating the exact quote below on legacy reports)
+    var answerLead = "";
+    if (rawThesis && rawTitle) {
+      answerLead = rawTitle;
+    } else {
+      var rl = String(ov.risk_label || "");
+      var splitIdx = rl.indexOf("·");
+      answerLead = splitIdx >= 0 ? rl.slice(splitIdx + 1).trim() : buildCredSummaryPlain(bCounts, totalClaims);
+    }
+
+    var judgmentText = rawSummary;
+    if (!judgmentText || (!rawThesis && judgmentText === rawTitle)) {
+      judgmentText = buildCredSummaryPlain(bCounts, totalClaims) + "，可进入分论点页逐条核对原字幕定位与外部权威来源。";
+    }
 
     var methodNote = ov.methodology_note || (meta.coverage && meta.coverage.note) || "";
     if (meta.web_search_degraded) {
@@ -1981,9 +2115,9 @@
     var toolStat = (meta.engine_name || meta.engine_id || "本地引擎")
       + " · 检索 " + (meta.tool_calls || 0) + " 次"
       + (meta.tool_errors ? ("（失败 " + meta.tool_errors + " 次）") : "")
-      + (meta.duration_seconds ? (" · " + meta.duration_seconds + "s") : "");
+      + (meta.duration_seconds ? (" · " + meta.duration_seconds + "s") : "")
+      + (meta.audit_date ? (" · " + meta.audit_date) : "");
 
-    // ASR Provenance & Web Search Degradation notices
     var noticesHtml = "";
     if (meta.source === "asr") {
       var prov = formatAsrProvenance(meta.provenance);
@@ -1998,8 +2132,11 @@
         + " 次错误），以下结论可能缺乏在线一手页面核验，请谨慎参考。</div>";
     }
 
-    var methodBarHtml = methodNote && state.methodNoteOpen
-      ? '<div class="banner-method-bar" id="bannerMethodBar"><b>核查边界说明：</b>' + esc(methodNote) + "</div>"
+    var methodBarHtml = (methodNote || toolStat) && state.methodNoteOpen
+      ? '<div class="ov-method-bar" id="bannerMethodBar">'
+        + (methodNote ? "<div><b>核查边界说明：</b>" + esc(methodNote) + "</div>" : "")
+        + '<div class="tnum"><b>核查元信息：</b>' + esc(toolStat) + "</div>"
+        + "</div>"
       : "";
 
     var hasTranscript = !!(report.transcript && report.transcript.length);
@@ -2008,103 +2145,290 @@
         + '<a class="soft-btn rect btn-export tactile" href="/api/audit/history/' + rid + '/export?fmt=html">' + ICON_DOWNLOAD + "<span>导出 HTML</span></a>"
       : "";
 
-    var summaryHtml = summaryBodyText
-      ? '<div class="thesis-summary-wrap">'
-        + '<p class="thesis-summary' + (needsSummaryToggle && !state.summaryExpanded ? " clamped" : "") + '" id="thesisSummaryText">' + renderInlineCode(summaryBodyText) + "</p>"
-        + (needsSummaryToggle
-            ? '<button type="button" class="summary-toggle-btn" id="summaryToggleBtn">' + (state.summaryExpanded ? "收起摘要 ▴" : "展开全文摘要 ▾") + "</button>"
-            : "")
+    var metaItems = [];
+    if (meta.owner) metaItems.push("<span>UP 主：" + esc(meta.owner) + "</span>");
+    if (meta.duration) metaItems.push('<span class="tnum">时长 ' + fmtDur(meta.duration) + "</span>");
+    if (meta.part) metaItems.push("<span>P" + esc(meta.page || 1) + " " + esc(meta.part) + "</span>");
+    if (totalEvidence > 0) metaItems.push('<span class="tnum">已交叉比对 ' + totalEvidence + " 份外部权威来源</span>");
+    else if (meta.bvid) metaItems.push('<span class="tnum">' + esc(meta.bvid) + "</span>");
+
+    // Module ④: 视频内容总结 — 3-Column Bento Grid (gracefully hidden when key_points is empty)
+    var kps = report.key_points || [];
+    var summaryGridCols = kps.length === 1 ? " cols-1" : (kps.length === 2 ? " cols-2" : "");
+    var summarySectionHtml = kps.length
+      ? '<div class="summary-section">'
+        + '<div class="section-kicker-row">'
+        + '<span class="section-kicker"><span class="kicker-dot" style="background:var(--cyan)"></span>视频内容总结</span>'
         + "</div>"
+        + '<div class="summary-grid' + summaryGridCols + '">'
+        + kps.map(function (kp, idx) {
+            var numStr = String(idx + 1).padStart(2, "0");
+            var tsRaw = String(kp.timestamp || "").trim();
+            var tsEl = "";
+            if (tsRaw) {
+              if (isValidTimestamp(tsRaw)) {
+                tsEl = '<button type="button" class="tile-ts clickable tnum" data-jump-ts="' + esc(tsRaw) + '" title="点击定位原字幕">' + esc(tsRaw) + "</button>";
+              } else {
+                tsEl = '<span class="tile-ts tnum">' + esc(tsRaw) + "</span>";
+              }
+            }
+            return '<div class="summary-tile">'
+              + '<div class="tile-head">'
+              + '<span class="tile-num tnum">' + numStr + "</span>"
+              + tsEl
+              + "</div>"
+              + '<div class="tile-title">' + esc(kp.title || ("要点 " + numStr)) + "</div>"
+              + '<p class="tile-desc">' + renderInlineCode(kp.summary || "") + "</p>"
+              + "</div>";
+          }).join("")
+        + "</div></div>"
       : "";
 
-    var bannerHtml = '<section class="thesis-banner' + bannerRiskCls + '">'
-      + '<div class="banner-meta">'
-      + '<div class="video-crumb">'
-      + '<span class="video-title">' + esc(meta.title || "未命名视频") + "</span>"
-      + '<span class="video-sub">'
-      + [meta.owner, meta.duration ? fmtDur(meta.duration) : "", meta.bvid, meta.part ? ("P" + (meta.page || 1) + " " + meta.part) : ""].filter(Boolean).map(esc).join(" · ")
-      + "</span>"
-      + sourcePillHtml(meta, (report.transcript || []).length)
+    var footerHintHtml = totalClaims
+      ? '点击进入核验页，逐条查看 <strong class="tnum">' + totalClaims + ' 条分论点</strong> 裁决、原字幕定位'
+        + (totalEvidence ? ('与 <strong class="tnum">' + totalEvidence + " 份外部权威论据</strong>") : "")
+      : "当前视频未识别出需标红的硬事实主张，可进入核验页查看放行修辞与原字幕对照";
+
+    stage.innerHTML = '<section class="overview-stage page-animate">'
+      + '<article class="editorial-card">'
+      + '<div class="ov-subject-bar">'
+      + '<div class="ov-subject-left">'
+      + '<h1 class="ov-subject-title">' + esc(meta.title || "未命名视频") + "</h1>"
+      + '<div class="ov-subject-meta">' + metaItems.join('<span class="ov-meta-sep">·</span>') + "</div>"
       + "</div>"
-      + '<div class="banner-ops">'
+      + '<div class="ov-subject-right">'
+      + overviewSourceBadgeHtml(meta)
+      + '<div class="ov-quick-ops">'
       + (hasTranscript ? '<button type="button" class="soft-btn rect btn-panel tactile" id="bannerSubBtn">' + ICON_SUBS + "<span>原字幕全文</span></button>" : "")
       + '<button type="button" class="soft-btn rect btn-copy tactile" id="bannerCopyPkgBtn">' + ICON_COPY + '<span class="copy-lbl">复制核查包</span></button>'
       + exportLinksHtml
+      + "</div></div></div>"
+
+      + '<div class="ov-verdict-hero' + heroRiskCls + '">'
+      + '<div class="ov-verdict-top">'
+      + '<div class="ov-verdict-left">'
+      + '<span class="verdict-stamp ' + riskCls + '">' + esc(riskStampText(ov.risk_level, bCounts, totalClaims)) + "</span>"
+      + '<span class="ov-answer-lead">' + renderInlineCode(answerLead) + "</span>"
+      + "</div>"
+      + '<div class="ov-score-stat tnum">'
+      + '<span class="ov-score-big">' + (credScore != null ? (credScore + "%") : "—") + "</span>"
+      + '<span class="ov-score-sub">综合可信度</span>'
       + "</div></div>"
-      + '<div class="banner-body">'
-      + '<div>'
-      + '<span class="v-badge ' + riskCls + '"><i></i>' + esc(ov.risk_label || "核查完成") + "</span>"
-      + '<h1 class="thesis-quote">“' + esc(thesisQuoteText) + "”</h1>"
-      + summaryHtml
-      + "</div>"
-      + '<div class="cred-panel">'
-      + '<div class="cred-top">'
-      + '<span class="cred-score tnum">' + (totalClaims ? (supportedTotal + "/" + totalClaims) : "—") + "</span>"
-      + '<span class="cred-label">' + esc(riskShortLabel(ov.risk_level, supportedTotal, totalClaims)) + "</span>"
-      + "</div>"
-      + buildSpectrumHtml(bCounts, totalClaims)
-      + '<p class="cred-note">' + buildCredNoteHtml(bCounts, totalClaims) + "</p>"
-      + '<div class="cred-foot"><span>' + esc(toolStat) + "</span>"
-      + (methodNote
-          ? '<button type="button" class="method-toggle-btn tactile" id="methodToggleBtn" aria-expanded="' + String(state.methodNoteOpen) + '">核查说明 ' + (state.methodNoteOpen ? "▴" : "▾") + "</button>"
-          : (meta.audit_date ? '<span class="tnum">' + esc(meta.audit_date) + "</span>" : ""))
+      + '<div class="spectrum-wrap">'
+      + buildOverviewSpectrumHtml(bCounts, totalClaims)
+      + '<div class="spectrum-legend">'
+      + buildOverviewLegendHtml(bCounts, totalClaims)
+      + '<div class="spec-right-meta">'
+      + '<span class="spec-source-note tnum">共拆解 ' + totalClaims + " 条核心分论点</span>"
+      + '<button type="button" class="method-toggle-btn tactile" id="methodToggleBtn" aria-expanded="' + String(state.methodNoteOpen) + '">核查说明 ' + (state.methodNoteOpen ? "▴" : "▾") + "</button>"
       + "</div></div></div>"
       + methodBarHtml
-      + noticesHtml
-      + "</section>";
+      + "</div>"
 
-    // Markdown fallback mode
-    if (report.parse_mode === "markdown_fallback") {
-      stage.innerHTML = bannerHtml
-        + '<section class="aux-card"><div class="index-hd"><div class="index-hd-top"><h2>原始深度核查报告（Markdown 降级展示）</h2></div></div>'
-        + '<pre class="raw-md-box">' + esc(report.raw_markdown || "") + "</pre></section>";
-      bindBannerActions(report, null);
-      return;
+      + '<div class="thesis-spotlight">'
+      + '<div class="spotlight-tag">视频核心主张</div>'
+      + '<blockquote class="thesis-quote">“' + esc(thesisQuoteText) + "”</blockquote>"
+      + "</div>"
+
+      + '<div class="judgment-card">'
+      + '<div class="section-kicker-row">'
+      + '<span class="section-kicker"><span class="kicker-dot" style="background:var(--gold)"></span>AI 核查总评</span>'
+      + "</div>"
+      + '<p class="judgment-copy">' + renderJudgmentHtml(judgmentText) + "</p>"
+      + "</div>"
+
+      + summarySectionHtml
+      + noticesHtml
+
+      + '<div class="ov-footer">'
+      + '<span class="ov-footer-hint">' + footerHintHtml + "</span>"
+      + '<button type="button" class="btn-primary-cta btn-cta tactile" id="goClaimsBtn">'
+      + "<span>" + (totalClaims ? "查看分论点与查证论据" : "查看核查明细与修辞放行") + "</span>"
+      + '<span class="arrow" aria-hidden="true">→</span>'
+      + "</button>"
+      + "</div>"
+      + "</article></section>";
+
+    bindBannerActions(report, claimsAll[0] || null);
+    bindReaderAndTsActions(report, claimsAll[0] || null);
+    if ($("goClaimsBtn")) {
+      $("goClaimsBtn").onclick = function () {
+        switchReportPage("claims");
+      };
+    }
+  }
+
+  /* --- Page 2: Claims & Evidence — High-Contrast Master-Detail --- */
+  function renderReaderHtml(report, claim, claimNumber, totalClaims, animate) {
+    if (!claim) {
+      return '<div style="padding:36px 20px;color:var(--sub);font-size:14px;text-align:center;">当前筛选下暂无对应分论点。</div>';
+    }
+    var bucket = claimBucket(claim.verdict);
+    var conf = claimConfScore(claim.verdict);
+    var idxLabel = "分论点 " + String(claimNumber).padStart(2, "0") + " / " + String(totalClaims).padStart(2, "0");
+
+    // Non-time sources remain static & non-clickable; valid timestamps are clickable gold chips
+    var rawTs = String(claim.timestamp || "").trim();
+    var tsDisplay = rawTs
+      ? renderTsChip(rawTs, "", isValidTimestamp(rawTs) ? "原视频" : "")
+      : (claim.source_location && claim.source_location !== "subtitle"
+          ? '<span class="ts-chip static">' + esc(claim.source_location === "title" ? "视频标题" : (claim.source_location === "description" ? "视频简介" : claim.source_location)) + "</span>"
+          : "");
+
+    // Stamp headline: verdict label (plus short cue if one_line_verdict is very concise)
+    var stampText = claim.verdict_label || bucketShortLabel(bucket);
+
+    // Inline Transcript Context Box (prev / gold-highlighted hit / next)
+    var segs = report.transcript || [];
+    var ctxHtml = "";
+    var targetSec = parseTsSec(claim.timestamp);
+    if (segs.length && targetSec >= 0) {
+      var bestIdx = 0;
+      var bestDiff = 1e9;
+      segs.forEach(function (s, i) {
+        var d = Math.abs((Number(s.from) || 0) - targetSec);
+        if (d < bestDiff) { bestDiff = d; bestIdx = i; }
+      });
+      var start = Math.max(0, bestIdx - 1);
+      var end = Math.min(segs.length, bestIdx + 2);
+      ctxHtml = segs.slice(start, end).map(function (s, off) {
+        var hit = (start + off) === bestIdx;
+        var text = hit ? ("“" + esc(stripOuterQuotes(s.content)) + "”") : esc(s.content);
+        return '<div class="sub-line' + (hit ? " hit" : "") + '"><span class="sub-ts tnum">' + esc(s.timestamp || fmtTsSec(s.from)) + "</span><span>" + text + "</span></div>";
+      }).join("");
+    } else if (claim.original_quote) {
+      ctxHtml = '<div class="sub-line hit"><span class="sub-ts">' + esc(claim.timestamp || "原话") + '</span><span>“' + esc(stripOuterQuotes(claim.original_quote)) + "”</span></div>";
+    } else {
+      ctxHtml = '<div style="padding:10px 12px;font-size:13px;color:var(--sub);">该分论点来自标题或综合概括，未绑定单一时间轴原句。</div>';
     }
 
-    // Filtered claims for left master index
+    var evs = claim.evidence || [];
+    var evHtml = evs.length
+      ? evs.map(function (ev) {
+          var href = safeUrl(ev.url);
+          var domainLabel = href ? displayUrlPath(href) : "";
+          var kindLabel = [ev.publisher, ev.date].filter(Boolean).join(" · ");
+          var hpWarn = ev.is_homepage_only ? '<span class="home-warn">仅站点主页，非具体原文</span>' : "";
+          var summaryHtml = ev.chinese_explanation
+            ? '<p class="ev-summary">' + renderInlineCode(ev.chinese_explanation) + "</p>"
+            : "";
+          var excerptHtml = ev.excerpt && ev.excerpt !== ev.chinese_explanation
+            ? '<p class="ev-excerpt">原文：' + renderInlineCode(ev.excerpt) + "</p>"
+            : "";
+
+          var inner = '<div class="ev-top">'
+            + '<div class="ev-title-wrap"><span class="ev-title">' + esc(ev.title || href || "参考来源") + "</span>" + hpWarn + "</div>"
+            + (href ? '<span class="ev-arrow" aria-hidden="true">↗</span>' : "")
+            + "</div>"
+            + summaryHtml
+            + excerptHtml
+            + ((domainLabel || kindLabel)
+                ? '<div class="ev-footer">'
+                  + (domainLabel ? '<span class="ev-domain-wrap"><span class="ev-domain-dot"></span>' + esc(domainLabel) + "</span>" : "<span></span>")
+                  + (kindLabel ? '<span class="ev-kind">' + esc(kindLabel) + "</span>" : "")
+                  + "</div>"
+                : "");
+
+          if (href) {
+            return '<a class="evidence-card tactile" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + inner + "</a>";
+          }
+          return '<div class="evidence-card static-card">' + inner + "</div>";
+        }).join("")
+      : '<div style="padding:14px 16px;border-radius:14px;background:var(--surface-elev);border:1px solid var(--line);font-size:13px;color:var(--sub);">本次未附带外部在线一手页面链接。</div>';
+
+    var showOneLine = claim.one_line_verdict && claim.one_line_verdict !== claim.reasoning;
+
+    return '<div class="' + (animate ? "reader-animate" : "") + '" style="display:flex;flex-direction:column;gap:20px;">'
+      + '<div class="detail-hero-box ' + bucket + '">'
+      + '<div class="detail-top-meta">'
+      + '<div class="detail-verdict-row">'
+      + '<span class="verdict-stamp ' + bucket + '">' + esc(stampText) + "</span>"
+      + '<span class="detail-index-label tnum">' + esc(idxLabel) + "</span>"
+      + "</div>"
+      + tsDisplay
+      + "</div>"
+      + '<h2 class="detail-headline">' + esc(claim.claim_text) + "</h2>"
+      + (showOneLine ? '<p class="detail-one-line">' + renderInlineCode(claim.one_line_verdict) + "</p>" : "")
+      + (claim.reasoning ? '<p class="detail-rationale">' + renderInlineCode(claim.reasoning) + "</p>" : "")
+      + (claim.context_conditions ? '<div class="detail-cond"><b>适用语境与限制：</b>' + renderInlineCode(claim.context_conditions) + "</div>" : "")
+      + '<div class="confidence-box">'
+      + '<span class="conf-lbl">可信度评估</span>'
+      + '<div class="conf-track"><div class="conf-fill ' + bucket + '" style="width:' + conf + '%"></div></div>'
+      + '<span class="conf-pct ' + bucket + ' tnum">' + conf + "%</span>"
+      + "</div></div>"
+
+      + '<div>'
+      + '<div class="section-head">'
+      + '<span class="section-title"><span class="kicker-dot" style="background:var(--gold)"></span>原字幕时间戳摘录</span>'
+      + (segs.length ? '<button type="button" class="section-sub-link tactile" id="openFullSubBtn">查看上下文全文 →</button>' : "")
+      + "</div>"
+      + '<div class="subtitle-context-box">' + ctxHtml + "</div>"
+      + "</div>"
+
+      + '<div>'
+      + '<div class="section-head">'
+      + '<span class="section-title"><span class="kicker-dot" style="background:var(--cyan)"></span>外部权威论据 · <span class="tnum">' + evs.length + "</span> 条</span>"
+      + "</div>"
+      + '<div class="evidence-list">' + evHtml + "</div>"
+      + "</div>"
+      + "</div>";
+  }
+
+  function renderClaimsPage(stage, report) {
+    var claimsAll = report.claims || [];
+    var bCounts = computeBucketCounts(claimsAll);
+    var totalClaims = claimsAll.length;
+
     var indexedClaims = claimsAll.map(function (c, i) { return { idx: i, claim: c, bucket: claimBucket(c.verdict) }; });
     var visibleClaims = indexedClaims.filter(function (item) {
       return state.claimFilter === "all" || item.bucket === state.claimFilter;
     });
+    if (!visibleClaims.length && state.claimFilter !== "all") {
+      state.claimFilter = "all";
+      visibleClaims = indexedClaims;
+    }
     var activeItem = visibleClaims.find(function (item) { return item.idx === state.selectedClaimIdx; }) || visibleClaims[0] || null;
     if (activeItem) state.selectedClaimIdx = activeItem.idx;
 
-    // Non-zero dynamic filter pills (Zero-Count Silence Rule!)
-    var filters = [{ k: "all", label: "全部 " + totalClaims, dot: "" }];
-    if (bCounts.false) filters.push({ k: "false", label: "不可信 " + bCounts.false, dot: "var(--red-dot)" });
-    if (bCounts.caution) filters.push({ k: "caution", label: "需限定 " + bCounts.caution, dot: "var(--amber-dot)" });
-    if (bCounts.neutral) filters.push({ k: "neutral", label: "证据不足 " + bCounts.neutral, dot: "var(--muted)" });
-    if (bCounts.credible) filters.push({ k: "credible", label: "可信 " + bCounts.credible, dot: "var(--green-dot)" });
+    // Vibrant non-zero filter pills (Zero-Count Silence Rule!)
+    var filters = [{ k: "all", label: "全部", cnt: totalClaims, cls: "", dot: "" }];
+    if (bCounts.false) filters.push({ k: "false", label: "不可信", cnt: bCounts.false, cls: "f-red", dot: "var(--red-dot)" });
+    if (bCounts.caution) filters.push({ k: "caution", label: "需限定", cnt: bCounts.caution, cls: "f-amber", dot: "var(--amber-dot)" });
+    if (bCounts.neutral) filters.push({ k: "neutral", label: "证据不足", cnt: bCounts.neutral, cls: "f-neutral", dot: "var(--muted)" });
+    if (bCounts.credible) filters.push({ k: "credible", label: "可信", cnt: bCounts.credible, cls: "f-green", dot: "var(--green-dot)" });
 
     var listRowsHtml = visibleClaims.length
       ? visibleClaims.map(function (item) {
           var c = item.claim;
           var on = activeItem && item.idx === activeItem.idx;
           var conf = claimConfScore(c.verdict);
-          var barCol = bucketColor(item.bucket);
           var tsStatic = c.timestamp
             ? '<span class="ts-chip' + (isValidTimestamp(c.timestamp) ? " tnum" : " static") + '">' + esc(c.timestamp) + "</span>"
-            : "";
-          return '<button type="button" class="idx-row' + (on ? " active" : "") + '" data-select-idx="' + item.idx + '">'
-            + '<div class="idx-row-top">'
-            + '<span class="v-badge ' + item.bucket + '"><i></i>' + esc(c.verdict_label || c.verdict) + "</span>"
+            : (c.source_location && c.source_location !== "subtitle"
+                ? '<span class="ts-chip static">' + esc(c.source_location === "title" ? "标题" : (c.source_location === "description" ? "简介" : c.source_location)) + "</span>"
+                : "");
+          return '<button type="button" class="claim-item' + (on ? " selected" : "") + '"' + (on ? ' aria-current="true"' : "") + ' data-select-idx="' + item.idx + '" data-state="' + item.bucket + '">'
+            + '<div class="ci-top">'
+            + '<span class="verdict-badge ' + item.bucket + '"><span class="dot"></span>' + esc(bucketShortLabel(item.bucket)) + "</span>"
             + tsStatic
             + "</div>"
-            + '<div class="idx-row-title">' + esc(c.claim_text) + "</div>"
-            + '<div class="idx-row-foot">'
-            + '<span class="mini-bar"><i style="width:' + conf + "%;background:" + barCol + '"></i></span>'
-            + '<span class="idx-ev-cnt tnum">' + (c.evidence ? c.evidence.length : 0) + " 条外部证据</span>"
+            + '<div class="ci-title">' + esc(c.claim_text) + "</div>"
+            + '<div class="ci-foot">'
+            + '<div class="mini-bar-wrap">'
+            + '<div class="mini-track"><div class="mini-fill ' + item.bucket + '" style="width:' + conf + '%"></div></div>'
+            + '<span class="mini-pct ' + item.bucket + ' tnum">' + conf + "%</span>"
+            + "</div>"
+            + '<span class="ci-ev-cnt tnum">' + (c.evidence ? c.evidence.length : 0) + " 条论据</span>"
             + "</div></button>";
         }).join("")
-      : '<div style="padding:20px 14px;color:var(--sub);font-size:12.5px;">未发现需标红的硬事实错误或实质误导性夸大宣传。</div>';
+      : '<div style="padding:24px 14px;color:var(--sub);font-size:13px;text-align:center;">本视频未识别出需警示的可核查硬事实主张。</div>';
 
     // Collapsible Allowed Rhetoric at bottom of Left Index (Zero-Count Silence: hide when empty)
     var allowed = report.allowed_rhetoric || [];
     var rhetoricHtml = allowed.length
       ? '<div class="rhetoric-foot">'
         + '<button type="button" class="rhetoric-trigger" id="rhetoricBtn" aria-expanded="' + String(state.rhetoricOpen) + '">'
-        + "<span>已放行合理修辞 / 包装表述（" + allowed.length + "）</span>" + ICON_CHEVRON + "</button>"
+        + '<span>已放行合理修辞 / 过渡表述</span><strong class="tnum">' + allowed.length + ' 条 <span class="rh-caret">' + (state.rhetoricOpen ? "▴" : "▾") + "</span></strong></button>"
         + '<div class="acc-body' + (state.rhetoricOpen ? " open" : "") + '"><div class="acc-inner">'
         + '<div class="rhetoric-list">'
         + allowed.map(function (a) {
@@ -2115,12 +2439,12 @@
         + "</div></div></div></div>"
       : "";
 
-    // Optional Transcript Anomalies collapsible (prominent warning & default expanded when present)
+    // Optional Transcript Anomalies collapsible
     var anomalies = report.transcript_anomalies || [];
     var anomaliesHtml = anomalies.length
       ? '<div class="rhetoric-foot anomaly-warn">'
         + '<button type="button" class="rhetoric-trigger" id="anomaliesBtn" aria-expanded="' + String(state.anomaliesOpen) + '">'
-        + "<span>字幕 / 转写疑误警示（" + anomalies.length + "）</span>" + ICON_CHEVRON + "</button>"
+        + '<span>字幕 / 转写疑误警示</span><strong class="tnum">' + anomalies.length + ' 处 <span class="rh-caret">' + (state.anomaliesOpen ? "▴" : "▾") + "</span></strong></button>"
         + '<div class="acc-body' + (state.anomaliesOpen ? " open" : "") + '"><div class="acc-inner">'
         + '<div class="rhetoric-list">'
         + anomalies.map(function (a) {
@@ -2131,67 +2455,61 @@
         + "</div></div></div></div>"
       : "";
 
-    // Optional Key Points below split (collapsible so first screen stays 100% Banner + Split)
-    var kps = report.key_points || [];
-    var kpSectionHtml = kps.length
-      ? '<section class="aux-card">'
-        + '<button type="button" class="rhetoric-trigger" id="keyPointsBtn" aria-expanded="' + String(state.keyPointsOpen) + '" style="padding:13px 20px;">'
-        + '<span style="font-size:13px;font-weight:640;color:var(--ink-2);">视频核心要点时间轴（' + kps.length + " 条）</span>" + ICON_CHEVRON + "</button>"
-        + '<div class="acc-body' + (state.keyPointsOpen ? " open" : "") + '"><div class="acc-inner">'
-        + '<div class="kp-grid">'
-        + kps.map(function (kp) {
-            return '<div class="kp-card">'
-              + '<div class="kp-card-hd"><span class="kp-card-title">' + esc(kp.title) + "</span>" + renderTsChip(kp.timestamp) + "</div>"
-              + '<div class="kp-card-summary">' + esc(kp.summary) + "</div>"
-              + "</div>";
-          }).join("")
-        + "</div></div></div></section>"
+    var collapsiblesHtml = (anomaliesHtml || rhetoricHtml)
+      ? '<div class="list-collapsibles">' + anomaliesHtml + rhetoricHtml + "</div>"
       : "";
 
-    stage.innerHTML = bannerHtml
-      + '<section class="split-grid">'
-      + '<div class="index-pane">'
-      + '<div class="index-hd">'
-      + '<div class="index-hd-top"><h2>已分析论点与可信度</h2><span class="kbd-hint"><kbd>↑</kbd> <kbd>↓</kbd> 切换</span></div>'
-      + '<div class="filter-bar">'
+    stage.innerHTML = '<section class="claims-stage page-animate">'
+      + '<div class="claims-toolbar">'
+      + '<div class="filter-pills" role="group" aria-label="按可信度筛选">'
       + filters.map(function (f) {
-          return '<button type="button" class="f-pill tactile' + (state.claimFilter === f.k ? " on" : "") + '" data-filter="' + f.k + '">'
-            + (f.dot ? '<i style="background:' + f.dot + '"></i>' : "") + f.label + "</button>";
+          var isOn = state.claimFilter === f.k;
+          return '<button type="button" class="filter-pill tactile ' + f.cls + (isOn ? " active" : "") + '" data-filter="' + f.k + '" aria-pressed="' + String(isOn) + '">'
+            + (f.dot && !isOn ? '<span class="dot" style="background:' + f.dot + '"></span>' : "")
+            + "<span>" + f.label + "</span>"
+            + '<span class="cnt tnum">' + f.cnt + "</span>"
+            + "</button>";
         }).join("")
+      + "</div>"
+      + '<div class="claims-toolbar-meta">'
+      + "<span>按风险优先级排序</span>"
+      + '<span class="kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换分论点</span>'
       + "</div></div>"
-      + '<div class="index-list" id="indexList">'
-      + '<div class="sliding-pill" id="slidingPill"></div>'
-      + listRowsHtml
-      + "</div>"
-      + anomaliesHtml
-      + rhetoricHtml
-      + "</div>"
-      + '<article class="reader-pane" id="readerPane">' + renderReaderHtml(report, activeItem ? activeItem.claim : null, false) + "</article>"
-      + "</section>"
-      + kpSectionHtml;
 
-    bindBannerActions(report, activeItem ? activeItem.claim : null);
+      + '<div class="master-detail">'
+      + '<aside class="claims-list-panel">'
+      + '<div class="panel-header-row">'
+      + "<span>分论点索引</span>"
+      + '<span class="mono-meta tnum" id="listCount">' + visibleClaims.length + " / " + totalClaims + "</span>"
+      + "</div>"
+      + '<div class="claims-items-stack" id="indexList">' + listRowsHtml + "</div>"
+      + collapsiblesHtml
+      + "</aside>"
 
-    // Left index row click -> smooth in-place sliding pill & reader update
+      + '<article class="detail-panel" id="readerPane">'
+      + renderReaderHtml(report, activeItem ? activeItem.claim : null, activeItem ? (activeItem.idx + 1) : 0, totalClaims, false)
+      + "</article>"
+      + "</div></section>";
+
     stage.querySelectorAll("[data-select-idx]").forEach(function (btn) {
       btn.onclick = function () {
         selectClaimSmooth(parseInt(btn.getAttribute("data-select-idx"), 10));
       };
     });
 
-    // Dynamic filter pills
     stage.querySelectorAll("[data-filter]").forEach(function (btn) {
       btn.onclick = function () {
         state.claimFilter = btn.getAttribute("data-filter");
-        renderReportStage(stage, report);
+        renderClaimsPage(stage, report);
       };
     });
 
-    // Collapsible sections
     if ($("rhetoricBtn")) {
       $("rhetoricBtn").onclick = function () {
         state.rhetoricOpen = !state.rhetoricOpen;
         this.setAttribute("aria-expanded", String(state.rhetoricOpen));
+        var caret = this.querySelector(".rh-caret");
+        if (caret) caret.textContent = state.rhetoricOpen ? "▴" : "▾";
         this.nextElementSibling.classList.toggle("open", state.rhetoricOpen);
       };
     }
@@ -2199,30 +2517,16 @@
       $("anomaliesBtn").onclick = function () {
         state.anomaliesOpen = !state.anomaliesOpen;
         this.setAttribute("aria-expanded", String(state.anomaliesOpen));
+        var caret = this.querySelector(".rh-caret");
+        if (caret) caret.textContent = state.anomaliesOpen ? "▴" : "▾";
         this.nextElementSibling.classList.toggle("open", state.anomaliesOpen);
-      };
-    }
-    if ($("keyPointsBtn")) {
-      $("keyPointsBtn").onclick = function () {
-        state.keyPointsOpen = !state.keyPointsOpen;
-        this.setAttribute("aria-expanded", String(state.keyPointsOpen));
-        this.nextElementSibling.classList.toggle("open", state.keyPointsOpen);
       };
     }
 
     bindReaderAndTsActions(report, activeItem ? activeItem.claim : null);
-    requestAnimationFrame(function () { positionSlidingPill(false); });
   }
 
   function bindBannerActions(report, activeClaim) {
-    if ($("summaryToggleBtn")) {
-      $("summaryToggleBtn").onclick = function () {
-        state.summaryExpanded = !state.summaryExpanded;
-        var summaryEl = $("thesisSummaryText");
-        if (summaryEl) summaryEl.classList.toggle("clamped", !state.summaryExpanded);
-        this.textContent = state.summaryExpanded ? "收起摘要 ▴" : "展开全文摘要 ▾";
-      };
-    }
     if ($("methodToggleBtn")) {
       $("methodToggleBtn").onclick = function () {
         state.methodNoteOpen = !state.methodNoteOpen;
@@ -2289,32 +2593,18 @@
     if (!report || !report.claims || !report.claims[idx]) return;
     state.selectedClaimIdx = idx;
 
-    document.querySelectorAll("#indexList .idx-row").forEach(function (row) {
-      row.classList.toggle("active", parseInt(row.getAttribute("data-select-idx"), 10) === idx);
+    document.querySelectorAll("#indexList .claim-item").forEach(function (row) {
+      var active = parseInt(row.getAttribute("data-select-idx"), 10) === idx;
+      row.classList.toggle("selected", active);
+      if (active) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
     });
-    positionSlidingPill(true);
 
     var pane = $("readerPane");
     if (pane) {
       var claim = report.claims[idx];
-      pane.innerHTML = renderReaderHtml(report, claim, true);
+      pane.innerHTML = renderReaderHtml(report, claim, idx + 1, report.claims.length, true);
       bindReaderAndTsActions(report, claim);
-    }
-  }
-
-  function positionSlidingPill(animate) {
-    var list = $("indexList");
-    var pill = $("slidingPill");
-    if (!list || !pill) return;
-    var act = list.querySelector(".idx-row.active");
-    if (!act) { pill.classList.remove("ready"); return; }
-    if (!animate) pill.style.transition = "none";
-    pill.style.transform = "translate3d(0, " + act.offsetTop + "px, 0)";
-    pill.style.height = act.offsetHeight + "px";
-    pill.classList.add("ready");
-    if (!animate) {
-      pill.getBoundingClientRect();
-      pill.style.transition = "";
     }
   }
 
@@ -2878,7 +3168,12 @@
     $("popFolderBtn").onclick = openOutputFolder;
     $("popSettingsLink").onclick = function () { openSettingsModal(); };
 
-    // 3. Topbar right & mobile bar buttons
+    // 3. Topbar right, dual-page switcher & mobile bar buttons
+    document.querySelectorAll("[data-report-page]").forEach(function (btn) {
+      btn.onclick = function () {
+        switchReportPage(btn.getAttribute("data-report-page"));
+      };
+    });
     $("openHistoryBtn").onclick = openHistorySheet;
     $("openSettingsBtn").onclick = function () { openSettingsModal(); };
     $("mobHistoryBtn").onclick = openHistorySheet;
@@ -2913,7 +3208,7 @@
     $("settingsTestBtn").onclick = testModalEngine;
     $("settingsSaveBtn").onclick = saveSettingsModal;
 
-    // 7. Keyboard navigation: ↑ / ↓ for left argument index, Escape to close popovers/drawers/modals
+    // 7. Keyboard navigation: ↑ / ↓ for left claims index (Page 2), Escape to close popovers/drawers/modals
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") {
         if ($("aiSettingsMask").classList.contains("open")) { closeSettingsModal(true); return; }
@@ -2921,15 +3216,15 @@
         if (state.sheetMode) { closeSheet(); return; }
         if (state.popOpen) { closePopover(); return; }
       }
-      if (state.mode !== "report" || state.sheetMode) return;
+      if (state.mode !== "report" || state.reportPage !== "claims" || state.sheetMode) return;
       if ($("aiSettingsMask").classList.contains("open") || $("loginMask").classList.contains("open")) return;
       if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA" || ev.target.isContentEditable)) return;
       if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
 
-      var rows = Array.prototype.slice.call(document.querySelectorAll("#indexList .idx-row"));
+      var rows = Array.prototype.slice.call(document.querySelectorAll("#indexList .claim-item"));
       if (!rows.length) return;
       ev.preventDefault();
-      var curPos = rows.findIndex(function (r) { return r.classList.contains("active"); });
+      var curPos = rows.findIndex(function (r) { return r.classList.contains("selected"); });
       var nextPos = ev.key === "ArrowDown" ? Math.min(rows.length - 1, curPos + 1) : Math.max(0, curPos - 1);
       if (rows[nextPos]) {
         selectClaimSmooth(parseInt(rows[nextPos].getAttribute("data-select-idx"), 10));
@@ -2939,8 +3234,6 @@
         }
       }
     });
-
-    window.addEventListener("resize", function () { positionSlidingPill(false); });
 
     // Initial render & async data hydration
     syncCommandUI();
@@ -2953,6 +3246,29 @@
   // Expose minimal debug/integration hooks for testing if needed
   window.BiliScribeUI = {
     loadReport: loadReportIntoStage,
+    setReportPage: switchReportPage,
+    setRunningState: function (kind, payload) {
+      if (kind === "audit") {
+        state.aiEnabled = true;
+        state.mode = "running_audit";
+        state.auditRunning = payload;
+        state.auditLastActivityAt = Date.now();
+      } else if (kind === "extract") {
+        state.mode = "running_extract";
+        state.extractRunning = payload;
+      }
+      syncCommandUI();
+      renderStage();
+    },
+    setPureSubtitles: function (job) {
+      state.aiEnabled = false;
+      state.lastExtractJob = job;
+      state.activeResultIdx = 0;
+      state.activeTrackIdx = 0;
+      state.mode = "subtitles";
+      syncCommandUI();
+      renderStage();
+    },
     openSettings: openSettingsModal,
     openHistory: openHistorySheet,
     applyTheme: applyTheme
