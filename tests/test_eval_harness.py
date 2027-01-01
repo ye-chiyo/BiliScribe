@@ -130,5 +130,66 @@ def test_eval_cli_mock_end_to_end_generates_reports(tmp_path):
     assert data["summary"]["passed_cases"] == 12
     assert data["summary"]["pass_rate"] == 1.0
     assert data["summary"]["schema_parse_rate"] == 1.0
+    assert data["summary"]["avg_quote_verified_rate"] == 1.0
     assert data["summary"]["categories"]["rhetoric_guard"]["false_positive_rate"] == 0.0
     assert len(data["results"]) == 12
+
+
+def test_eval_real_engine_wiring_and_timeout_reporting(monkeypatch):
+    from biliscribe.agent_engines import AgentRunResult, EngineConfig
+
+    seen_configs: list[EngineConfig] = []
+
+    class FakeSubprocessRunner:
+        def run(self, config, prompt, output_schema, *, timeout_seconds=180, cancel_event=None, on_event=None):
+            seen_configs.append(config)
+            return AgentRunResult(
+                engine_id=config.engine_id,
+                command=["codex", "exec"],
+                status="timeout",
+                exit_code=None,
+                output_text="",
+                error_message="执行超时（180s）",
+                duration_seconds=180.0,
+            )
+
+    monkeypatch.setattr(run_eval, "SubprocessAgentRunner", FakeSubprocessRunner)
+
+    summary, results, markdown = run_eval.run_eval_suite(
+        use_mock=False,
+        engine_id="codex",
+        case_ids={"hf_01_water_boil_physics"},
+    )
+    assert len(seen_configs) == 1
+    assert isinstance(seen_configs[0], EngineConfig)
+    assert seen_configs[0].engine_id == "codex"
+    assert summary["passed_cases"] == 0
+    assert results[0]["engine_status"] == "timeout"
+    assert any("engine_status=timeout" in f for f in results[0]["failures"])
+    assert "engine_status=timeout: 执行超时" in markdown
+    assert "markdown_fallback" not in " ".join(results[0]["failures"])
+
+
+def test_score_case_result_excludes_title_claims_from_quote_rate():
+    cases = {c["id"]: c for c in run_eval.load_eval_cases()}
+    ic_case = cases["ic_03_clickbait_free_tier"]
+    scored = run_eval.score_case_result(
+        ic_case,
+        {
+            "parse_mode": "structured",
+            "overview": {"risk_level": "caution"},
+            "claims": [
+                {
+                    "verdict": "misleading_exaggeration",
+                    "source_location": "title",
+                    "quote_verified": None,
+                }
+            ],
+            "allowed_rhetoric": [],
+            "transcript_anomalies": [],
+        },
+        duration_seconds=0.5,
+        tool_calls=1,
+    )
+    assert scored["passed"] is True
+    assert scored["quote_verified_rate"] is None

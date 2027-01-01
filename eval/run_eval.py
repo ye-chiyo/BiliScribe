@@ -233,6 +233,8 @@ def score_case_result(
     *,
     duration_seconds: float,
     tool_calls: int,
+    engine_status: str = "ok",
+    engine_error: str = "",
 ) -> dict[str, Any]:
     """纯代码确定性规则评分器，不引入任何主观 LLM 打分。"""
     expected = case.get("expected") or {}
@@ -245,15 +247,22 @@ def score_case_result(
 
     verdict_counts: dict[str, int] = {}
     verified_quotes = 0
+    verifiable_quotes = 0
     for claim in claims:
         v = str(claim.get("verdict") or "unverifiable")
         verdict_counts[v] = verdict_counts.get(v, 0) + 1
-        if claim.get("quote_verified") is True:
-            verified_quotes += 1
-    quote_verified_rate = (verified_quotes / len(claims)) if claims else None
+        qv = claim.get("quote_verified")
+        if qv is not None:
+            verifiable_quotes += 1
+            if qv is True:
+                verified_quotes += 1
+    quote_verified_rate = (verified_quotes / verifiable_quotes) if verifiable_quotes else None
 
     failures: list[str] = []
-    if parse_mode == "markdown_fallback":
+    if engine_status != "ok":
+        detail = (engine_error or "").strip() or "引擎运行未返回 ok"
+        failures.append(f"engine_status={engine_status}: {detail}")
+    elif parse_mode == "markdown_fallback":
         failures.append("parse_mode=markdown_fallback（未通过结构化 JSON 解析）")
 
     for req_v in expected.get("must_include_verdicts") or []:
@@ -295,7 +304,9 @@ def score_case_result(
         "title": case["title"],
         "passed": len(failures) == 0,
         "failures": failures,
-        "parse_mode": parse_mode,
+        "parse_mode": parse_mode if engine_status == "ok" else f"engine_{engine_status}",
+        "engine_status": engine_status,
+        "engine_error": (engine_error or "").strip(),
         "risk_level": risk_level,
         "claims_count": len(claims),
         "verdict_counts": verdict_counts,
@@ -449,7 +460,8 @@ def run_eval_suite(
             raise ValueError(f"未知本地引擎: {engine_id}")
         active_runner = SubprocessAgentRunner()
         chosen_engine = engine_id
-        cfg = AuditSettingsStore().engine_config_for(engine_id)
+        settings_store = AuditSettingsStore()
+        cfg = settings_store.engine_config(settings_store.load(), engine_id)
         mode_label = f"engine:{engine_id}"
 
     results: list[dict[str, Any]] = []
@@ -467,23 +479,34 @@ def run_eval_suite(
             timeout_seconds=timeout_seconds,
         )
         elapsed = run_res.duration_seconds or (time.monotonic() - t0)
-        report = parse_audit_output(
-            run_res.output_text,
-            audit_input=audit_input,
-            engine_id=chosen_engine if chosen_engine != "mock" else "codex",
-            strictness=strictness,
-            coverage=coverage,
-            duration_seconds=elapsed,
-            tool_calls=run_res.tool_calls,
-            tool_errors=run_res.tool_errors,
-            verify_urls=verify_urls,
-        )
+        if run_res.status != "ok":
+            report = {
+                "parse_mode": f"engine_{run_res.status}",
+                "overview": {"risk_level": "insufficient"},
+                "claims": [],
+                "allowed_rhetoric": [],
+                "transcript_anomalies": [],
+            }
+        else:
+            report = parse_audit_output(
+                run_res.output_text,
+                audit_input=audit_input,
+                engine_id=chosen_engine if chosen_engine != "mock" else "codex",
+                strictness=strictness,
+                coverage=coverage,
+                duration_seconds=elapsed,
+                tool_calls=run_res.tool_calls,
+                tool_errors=run_res.tool_errors,
+                verify_urls=verify_urls,
+            )
         results.append(
             score_case_result(
                 case,
                 report,
                 duration_seconds=elapsed,
                 tool_calls=run_res.tool_calls,
+                engine_status=run_res.status,
+                engine_error=run_res.error_message,
             )
         )
 
@@ -509,7 +532,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", default=str(DEFAULT_CASES_PATH), help="评测集 JSON 路径")
     parser.add_argument("--mock", action="store_true", help="使用离线确定性 Mock Runner（默认）")
     parser.add_argument("--engine", default=None, help="显式指定真实本地引擎: agy|codex|dsh|gemini|custom")
-    parser.add_argument("--strictness", default=None, help="覆盖评测集默认严格度: lenient|balanced|strict")
+    parser.add_argument(
+        "--strictness",
+        default=None,
+        help=f"覆盖评测集默认严格度: {'|'.join(STRICTNESS_OPTIONS.keys())}",
+    )
     parser.add_argument("--category", action="append", help="按类别过滤（可重复或逗号分隔）")
     parser.add_argument("--case", action="append", help="按样本 ID 过滤（可重复或逗号分隔）")
     parser.add_argument("--timeout", type=int, default=180, help="单样本超时秒数（默认 180）")
