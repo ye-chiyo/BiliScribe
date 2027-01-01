@@ -19,6 +19,12 @@ from .api import BiliError
 from .asr import ParaformerEngine, segments_to_body
 from .auth import OUTPUT_DIR, get_client, load_credentials
 from .exports import write_asr_exports
+from .lie_detector import (
+    STRICTNESS_OPTIONS,
+    AuditHistoryStore,
+    AuditInput,
+    build_prompt_package,
+)
 from .provenance import local_audio_asr_provenance
 from .service import extract_one
 from .subtitles import normalize_formats
@@ -133,6 +139,7 @@ def get_capabilities() -> dict:
         "max_audio_mb": MAX_AUDIO_MB,
         "max_audio_seconds": MAX_AUDIO_SECONDS,
         "bilibili_audio_download": False,
+        "audit_cli_execution": False,
     }
 
 
@@ -216,6 +223,127 @@ def transcribe_local_audio(audio_path: str, output_format: str | None = None) ->
         "output_path": export_path, "provenance_path": provenance_path,
         "artifacts": artifacts,
     }
+
+
+def _get_history_store() -> AuditHistoryStore:
+    return AuditHistoryStore()
+
+
+@mcp.tool()
+def build_audit_package(
+    url: str,
+    pages: str = "all",
+    languages: list[str] | None = None,
+    strictness: str = "balanced",
+    focus_note: str = "",
+    track_index: int = 0,
+) -> dict:
+    """Extract existing Bilibili subtitles and build a prompt-injection-safe AI audit package.
+
+    Does not download video audio, run ASR, or spawn nested local Agent CLIs.
+    """
+    if strictness not in STRICTNESS_OPTIONS:
+        raise ValueError(f"不支持的核查严格度：{strictness}")
+    if not load_credentials():
+        raise RuntimeError("未登录；请先运行 python -m biliscribe login")
+
+    logs: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="biliscribe-mcp-audit-") as temp_dir:
+        out_dir = Path(temp_dir)
+        with get_client() as client:
+            status = client.nav()
+            if status.get("isLogin") is False:
+                raise RuntimeError("B 站登录凭证已失效")
+            try:
+                result = extract_one(
+                    client,
+                    url,
+                    ["json"],
+                    pages,
+                    languages or ["zh"],
+                    out_dir,
+                    logs.append,
+                )
+            except BiliError as e:
+                raise RuntimeError(f"{e.reason}: {e.message}") from None
+
+    tracks = result.get("track_results") or []
+    valid_tracks = [
+        t for t in tracks if t.get("status") == "ok" and t.get("body")
+    ]
+    if not valid_tracks:
+        raise RuntimeError("未提取到可用于核查的 CC/AI 字幕正文")
+    if track_index < 0 or track_index >= len(valid_tracks):
+        raise ValueError(f"无效的字幕轨道索引：{track_index}")
+    track = valid_tracks[track_index]
+
+    audit_input = AuditInput(
+        bvid=str(result.get("bvid") or ""),
+        title=str(result.get("title") or result.get("url") or "未命名视频"),
+        owner=str(result.get("owner") or ""),
+        url=str(result.get("url") or url),
+        desc=str(result.get("desc") or ""),
+        tname=str(result.get("tname") or ""),
+        pubdate=int(result.get("pubdate") or 0),
+        duration=int(result.get("duration") or 0),
+        page=int(track.get("page") or 1),
+        part=str(track.get("part") or ""),
+        lan=str(track.get("lan") or ""),
+        lan_doc=str(track.get("lan_doc") or track.get("lan") or ""),
+        source=str(track.get("source") or "cc"),
+        provenance=track.get("provenance") if isinstance(track.get("provenance"), dict) else None,
+        body=list(track["body"]),
+        focus_note=focus_note,
+    )
+    package = build_prompt_package(audit_input, strictness=strictness)
+    package["video"] = {
+        "bvid": audit_input.bvid,
+        "title": audit_input.title,
+        "owner": audit_input.owner,
+        "url": audit_input.url,
+        "page": audit_input.page,
+        "part": audit_input.part,
+        "lan": audit_input.lan,
+        "source": audit_input.source,
+    }
+    return package
+
+
+@mcp.tool()
+def list_audit_history(limit: int = 20, query: str = "") -> dict:
+    """List local AI lie-detector audit report summaries."""
+    bounded_limit = max(1, min(int(limit), 100))
+    items = _get_history_store().list(query=query)
+    sliced = items[:bounded_limit]
+    return {
+        "items": sliced,
+        "total": len(items),
+        "returned": len(sliced),
+    }
+
+
+@mcp.tool()
+def get_audit_report(report_id: str, include_transcript: bool = False) -> dict:
+    """Read a persisted AI audit report by ID without triggering network re-probing.
+
+    By default ``include_transcript`` is False to avoid bloating the caller's context window.
+    """
+    store = _get_history_store()
+    if not AuditHistoryStore._VALID_ID.fullmatch(str(report_id or "")):
+        raise ValueError("invalid report_id")
+    # Pass verify_urls=False so MCP reads never stall on external URL probing.
+    report = store.get(report_id, verify_urls=False)
+    if report is None:
+        raise RuntimeError(f"未找到核查报告：{report_id}")
+    payload = dict(report)
+    transcript = payload.get("transcript")
+    if not include_transcript and "transcript" in payload:
+        payload["transcript_count"] = len(transcript) if isinstance(transcript, list) else 0
+        payload["transcript_omitted"] = True
+        payload.pop("transcript", None)
+    else:
+        payload["transcript_omitted"] = False
+    return payload
 
 
 def main() -> None:

@@ -58,16 +58,28 @@ and `HF_HOME` in the MCP client's `env` as shown below. Keep
 `BILISCRIBE_ASR_ENABLED` unset until the ASR dependencies, ffmpeg tools and
 model cache are ready; ASR remains disabled by default.
 
-The MCP server offers three tools:
+The MCP server offers six tools:
 
 - `get_capabilities`: reports whether local credentials are present, ASR/CUDA
-  availability, audio limits and allowed local audio directories. It does not
-  validate the Bilibili login session.
+  availability, audio limits, allowed local audio directories, and
+  `audit_cli_execution: false` (MCP never spawns nested local Agent CLIs).
+  It does not validate the Bilibili login session.
 - `extract_subtitles`: exports existing Bilibili CC/AI subtitle tracks. It does
   not download video audio or invoke ASR when tracks are absent.
 - `transcribe_local_audio`: transcribes a local audio file with Paraformer and
   optionally writes `srt`, `vtt`, `txt`, `json` or `md` output. The direct
   result includes the versioned machine-transcription provenance.
+- `build_audit_package`: extracts existing Bilibili CC/AI subtitle tracks and
+  returns a prompt-injection-safe AI audit package (`<untrusted_video_content>`
+  boundaries, video metadata, and strictness rules) directly to the calling
+  AI client without spawning nested local Agent CLIs.
+- `list_audit_history`: lists local AI lie-detector audit report summaries
+  (`id`, `title`, `verdict_title`, `created_at`, `engine_id`, etc.) with a
+  bounded `limit`.
+- `get_audit_report`: reads a persisted audit report (`claims`, `evidence`,
+  `overview`, `meta.trace`) in read-only mode without external URL re-probing.
+  `include_transcript` defaults to `false` to protect the caller's context
+  window from large full-video transcripts.
 
 ## MCP client configuration
 

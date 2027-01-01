@@ -1475,7 +1475,7 @@ class AuditHistoryStore:
             except OSError:
                 pass
 
-    def get(self, report_id: str) -> dict[str, Any] | None:
+    def get(self, report_id: str, *, verify_urls: bool = True) -> dict[str, Any] | None:
         try:
             path = self._path_for(report_id)
         except ValueError:
@@ -1487,7 +1487,7 @@ class AuditHistoryStore:
                 report = json.loads(path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 return None
-        if isinstance(report, dict) and _resolve_report_redirect_urls(
+        if verify_urls and isinstance(report, dict) and _resolve_report_redirect_urls(
             report,
             timeout=2.0,
             max_retries=0,
