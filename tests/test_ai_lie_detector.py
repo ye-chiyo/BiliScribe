@@ -1611,3 +1611,112 @@ def test_review_fixes_ssrf_non_redirect_and_quote_verification(tmp_path, monkeyp
     assert probed_urls == []
 
 
+def test_audit_trace_persistence_sanitization_truncation_and_error_stage(tmp_path, monkeypatch):
+    from biliscribe import lie_detector as ld
+    from biliscribe.agent_engines import AgentEvent, AgentRunResult
+
+    monkeypatch.setattr(ld, "_resolve_report_redirect_urls", lambda report, **kw: report)
+
+    class TraceRunner:
+        def run(self, config, prompt, output_schema, *, timeout_seconds, cancel_event, on_event):
+            # Emit > 85 events, with the sensitive cookie/token event at the end so it stays inside the kept 80 items
+            for i in range(86):
+                on_event(AgentEvent("log", "researching", f"检索进度 #{i}：量子电池固态电解质参数"))
+            on_event(AgentEvent("tool", "researching", "检索 SESSDATA=secret_cookie_123 Bearer sk-secret-token-999999999", tool_name="search_web"))
+            return AgentRunResult(
+                status="ok",
+                engine_id=config.engine_id,
+                command=["codex"],
+                exit_code=0,
+                output_text=_sample_json_output(),
+                tool_calls=3,
+                tool_errors=1,
+                duration_seconds=1.25,
+            )
+
+    settings_store = AuditSettingsStore(tmp_path / "ai_settings.json")
+    history_store = AuditHistoryStore(tmp_path / "history")
+    manager = AuditJobManager(
+        settings_store=settings_store,
+        history_store=history_store,
+        runner=TraceRunner(),
+    )
+
+    audit_id = manager.create(_sample_input(), engine_id="codex", strictness="balanced")
+    deadline = time.time() + 5.0
+    job = None
+    while time.time() < deadline:
+        job = manager.get(audit_id)
+        if job and job["status"] in ("done", "error", "timeout", "cancelled"):
+            break
+        time.sleep(0.02)
+
+    assert job is not None
+    assert job["status"] == "done"
+    report_id = job["report_id"]
+    assert report_id
+
+    # Verify trace was written to disk JSON and preserved intact by AuditHistoryStore.get()
+    raw_disk = json.loads((tmp_path / "history" / f"{report_id}.json").read_text(encoding="utf-8"))
+    assert "trace" in raw_disk["meta"]
+
+    loaded = history_store.get(report_id)
+    assert loaded is not None
+    trace = loaded["meta"]["trace"]
+    assert [s["key"] for s in trace["stages"]] == ["prompt_prepare", "engine_execution", "parse_and_verify"]
+    assert all(isinstance(s["duration_seconds"], (int, float)) and s["duration_seconds"] >= 0 for s in trace["stages"])
+    assert trace["total_duration_seconds"] >= 1.25
+    assert trace["tool_calls"] == 3
+    assert trace["tool_errors"] == 1
+    assert len(trace["activities"]) == 80
+    assert trace["activities_truncated"] is True
+    assert trace["activities_total"] >= 87
+
+    trace_dump = json.dumps(trace, ensure_ascii=False)
+    assert "[REDACTED]" in trace_dump
+    assert "secret_cookie_123" not in trace_dump
+    assert "sk-secret-token-999999999" not in trace_dump
+
+    # Error stage attribution when engine fails
+    class FailingRunner:
+        def run(self, config, prompt, output_schema, *, timeout_seconds, cancel_event, on_event):
+            return AgentRunResult(
+                status="error",
+                engine_id=config.engine_id,
+                command=["codex"],
+                exit_code=1,
+                output_text="",
+                error_message="429 rate limit exceeded",
+                duration_seconds=0.42,
+            )
+
+    fail_manager = AuditJobManager(
+        settings_store=settings_store,
+        history_store=history_store,
+        runner=FailingRunner(),
+    )
+    fail_id = fail_manager.create(_sample_input(), engine_id="codex", strictness="balanced")
+    deadline = time.time() + 5.0
+    fail_job = None
+    while time.time() < deadline:
+        fail_job = fail_manager.get(fail_id)
+        if fail_job and fail_job["status"] in ("done", "error", "timeout", "cancelled"):
+            break
+        time.sleep(0.02)
+    assert fail_job is not None
+    assert fail_job["status"] == "error"
+    assert fail_job["error_stage"] == "engine_execution"
+    assert fail_job["error_stage_label"] == "引擎执行"
+    assert [s["key"] for s in fail_job["stage_durations"]] == ["prompt_prepare", "engine_execution"]
+
+    # Legacy report without meta.trace loads cleanly without fabricating an empty trace shell
+    legacy = json.loads(json.dumps(loaded))
+    legacy["id"] = "rep_legacy_no_trace"
+    legacy["meta"].pop("trace", None)
+    history_store.save(legacy)
+    legacy_loaded = history_store.get("rep_legacy_no_trace")
+    assert legacy_loaded is not None
+    assert "trace" not in legacy_loaded["meta"]
+
+
+

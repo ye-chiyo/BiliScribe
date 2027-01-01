@@ -56,7 +56,7 @@
     <div class="cmd-pill" id="cmdPill">
       <div class="cmd-idle-row" id="cmdIdleRow">
         <input type="text" id="urlInput" placeholder="粘贴 B 站视频链接、b23.tv 短链或 BV 号" aria-label="B站视频链接" autocomplete="off">
-        <button type="button" class="cmd-param-btn tactile" id="paramBtn" aria-expanded="false" aria-controls="cmdPopover">
+        <button type="button" class="cmd-param-btn tactile" id="paramBtn" aria-expanded="false" aria-controls="cmdPopover" aria-label="提取与核查参数设置" title="提取与核查参数">
           <span id="paramSummary">MD · ASR</span>
           <svg class="chev-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
@@ -242,7 +242,8 @@
     </div>
     <p class="modal-sub" id="loginSub">字幕提取需要登录 B 站，凭证仅保存在本机，有效期约 180 天。</p>
     <div class="qr-box" id="qrBox">
-      <img id="qrImg" alt="B站登录二维码">
+      <div class="qr-loading" id="qrLoading">正在生成二维码…</div>
+      <img id="qrImg" alt="B站登录二维码" hidden>
     </div>
     <div class="qr-status-wrap">
       <span class="v-badge neutral" id="scanState"><i></i><span id="scanText">正在生成二维码…</span></span>

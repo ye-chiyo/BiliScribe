@@ -107,13 +107,14 @@
     var clauses = safe.split(/([，。；！？])/);
     var used = { green: false, red: false, amber: false };
     var greenRe = /(准确指出|物理优势|确实成立|已有公开|基本成立|符合事实|有据支持|真实交付|证据充分)/;
+    var negatedRedRe = /(?:未发现|没有发现|不存在|未见|并无|并未|无明显|暂无).{0,10}(?:虚假信息|明显失实|严重失实|直接矛盾|明显错误|与事实相悖|缺乏依据)/;
     var redRe = /(明显失实|虚假信息|严重失实|直接矛盾|并夸大为|大规模普及|缺乏依据|违背常识|明显错误|与事实相悖|彻底淘汰|完全零发热)/;
     var amberRe = /(整体结论偏乐观|缺少关键|需限定|前提缺失|低估了|以偏概全|过于绝对|省略了|需谨慎)/;
 
     for (var i = 0; i < clauses.length; i += 2) {
       var seg = clauses[i];
       if (!seg || seg.length < 6 || seg.length > 42 || seg.indexOf("\uE000") >= 0) continue;
-      if (!used.red && redRe.test(seg)) {
+      if (!used.red && !negatedRedRe.test(seg) && redRe.test(seg)) {
         clauses[i] = '<span class="hl-red">' + seg + "</span>";
         used.red = true;
       } else if (!used.green && greenRe.test(seg)) {
@@ -301,6 +302,7 @@
     reportPage: "overview", // 'overview' | 'claims'
     claimFilter: "all",
     selectedClaimIdx: 0,
+    claimSwitchDir: 1,
     rhetoricOpen: false,
     anomaliesOpen: false,
     keyPointsOpen: false,
@@ -527,17 +529,29 @@
     if (state.qrPollTimer) { clearInterval(state.qrPollTimer); state.qrPollTimer = null; }
     var box = $("qrBox");
     box.className = "qr-box";
-    box.innerHTML = '<img id="qrImg" alt="B站登录二维码">';
+    box.innerHTML = '<div class="qr-loading" id="qrLoading">正在生成二维码…</div><img id="qrImg" alt="B站登录二维码" hidden>';
     setScanState("neutral", "正在生成二维码…");
     fetch("/api/login/start", { method: "POST" })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d.qr) throw new Error(d.error || "生成失败");
-        $("qrImg").src = d.qr;
+        var loadingEl = $("qrLoading");
+        if (loadingEl) loadingEl.remove();
+        var img = $("qrImg");
+        if (img) {
+          img.src = d.qr;
+          img.hidden = false;
+        }
         setScanState("caution", "等待手机 B 站扫码…");
         state.qrPollTimer = setInterval(pollQR, 2000);
       })
       .catch(function (e) {
+        var boxEl = $("qrBox");
+        if (boxEl) {
+          boxEl.className = "qr-box expired";
+          boxEl.innerHTML = '<span>二维码生成失败</span><button type="button" class="soft-btn rect primary btn-cta tactile" id="qrRetryBtn">重新生成</button>';
+          if ($("qrRetryBtn")) $("qrRetryBtn").onclick = startQR;
+        }
         setScanState("false", "二维码生成失败：" + e.message);
       });
   }
@@ -617,10 +631,15 @@
   function renderTopEnginePill() {
     var dot = $("topEngineDot");
     var lbl = $("topEngineLabel");
+    var mobBtn = $("mobSettingsBtn");
     var info = engineInfo(state.selectedEngine);
     var shortName = info.short_name || info.name || state.selectedEngine;
+    var statusText = shortName + (info.installed ? " 就绪" : " 未检测");
     if (dot) dot.className = "dot-status" + (info.installed ? " ok" : "");
-    if (lbl) lbl.textContent = shortName + (info.installed ? " 就绪" : " 未检测");
+    if (lbl) lbl.textContent = statusText;
+    if (mobBtn) {
+      mobBtn.innerHTML = '<span class="dot-status' + (info.installed ? " ok" : "") + '"></span><span>' + esc(statusText) + "</span>";
+    }
   }
 
   function renderPopoverEnginePills() {
@@ -740,11 +759,10 @@
     state.reportPage = next;
     syncPageSwitchUI();
     if (changed || opts.force) {
-      renderStage();
       if (!opts.noScroll) {
-        var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+        window.scrollTo({ top: 0, behavior: "auto" });
       }
+      renderStage();
     }
   }
 
@@ -1700,8 +1718,14 @@
       + '<div class="audit-error-title">' + esc(videoTitle) + "</div>"
       + '<div class="audit-error-meta">'
       + "<span>引擎：" + esc(err.engine_name || err.engine_id || state.selectedEngine) + "</span>"
+      + (err.error_stage_label ? '<span class="trace-err-stage">出错环节：' + esc(err.error_stage_label) + "</span>" : "")
       + (err.elapsed_seconds ? '<span class="tnum">已用时 ' + fmtDur(err.elapsed_seconds) + "</span>" : "")
       + (err.tool_calls ? '<span class="tnum">工具查证 ' + err.tool_calls + " 次</span>" : "")
+      + (Array.isArray(err.stage_durations) && err.stage_durations.length
+          ? '<span class="tnum">阶段耗时：' + err.stage_durations.map(function (st) {
+              return esc((st.label || st.key || "") + " " + (st.duration_seconds != null ? st.duration_seconds : 0) + "s");
+            }).join(" · ") + "</span>"
+          : "")
       + "</div></div>"
       + "</div>"
       + '<div class="audit-error-body">'
@@ -2068,6 +2092,45 @@
     bindBannerActions(report, null);
   }
 
+  function renderTraceHtml(trace) {
+    if (!trace || typeof trace !== "object") return "";
+    var stages = Array.isArray(trace.stages) ? trace.stages : [];
+    var acts = Array.isArray(trace.activities) ? trace.activities : [];
+    if (!stages.length && !acts.length) return "";
+
+    var stagesHtml = "";
+    if (stages.length) {
+      var chips = stages.map(function (st) {
+        var lbl = st.label || st.key || "";
+        var dur = st.duration_seconds != null ? (st.duration_seconds + "s") : "";
+        var stCls = st.status && st.status !== "ok" ? (" is-" + st.status) : "";
+        return '<span class="trace-stage-chip tnum' + stCls + '">'
+          + esc(lbl) + (dur ? (" " + esc(dur)) : "")
+          + (st.note ? ("（" + esc(st.note) + "）") : "")
+          + "</span>";
+      }).join("");
+      var totalHtml = trace.total_duration_seconds != null
+        ? '<span class="trace-total tnum">总耗时 ' + esc(trace.total_duration_seconds) + "s</span>"
+        : "";
+      var errHtml = trace.error_stage_label
+        ? '<span class="trace-err-stage">异常环节：' + esc(trace.error_stage_label) + "</span>"
+        : "";
+      stagesHtml = '<div class="trace-stages-row"><b>阶段耗时：</b>' + chips + totalHtml + errHtml + "</div>";
+    }
+
+    var actsHtml = "";
+    if (acts.length) {
+      var countLbl = trace.activities_truncated && trace.activities_total
+        ? (acts.length + " / " + trace.activities_total + " 条，已截断")
+        : (acts.length + " 条");
+      actsHtml = '<details class="trace-details">'
+        + "<summary>执行时间线（" + esc(countLbl) + "）</summary>"
+        + '<pre class="live-log trace-log">' + esc(acts.join("\n")) + "</pre>"
+        + "</details>";
+    }
+    return stagesHtml + actsHtml;
+  }
+
   /* --- Page 1: Full-Presence Editorial Overview (4 Core Modules, ZERO Evidence List) --- */
   function renderOverviewPage(stage, report) {
     var meta = report.meta || {};
@@ -2132,10 +2195,12 @@
         + " 次错误），以下结论可能缺乏在线一手页面核验，请谨慎参考。</div>";
     }
 
-    var methodBarHtml = (methodNote || toolStat) && state.methodNoteOpen
+    var traceHtml = renderTraceHtml(meta.trace);
+    var methodBarHtml = (methodNote || toolStat || traceHtml) && state.methodNoteOpen
       ? '<div class="ov-method-bar" id="bannerMethodBar">'
         + (methodNote ? "<div><b>核查边界说明：</b>" + esc(methodNote) + "</div>" : "")
         + '<div class="tnum"><b>核查元信息：</b>' + esc(toolStat) + "</div>"
+        + traceHtml
         + "</div>"
       : "";
 
@@ -2146,11 +2211,11 @@
       : "";
 
     var metaItems = [];
-    if (meta.owner) metaItems.push("<span>UP 主：" + esc(meta.owner) + "</span>");
-    if (meta.duration) metaItems.push('<span class="tnum">时长 ' + fmtDur(meta.duration) + "</span>");
-    if (meta.part) metaItems.push("<span>P" + esc(meta.page || 1) + " " + esc(meta.part) + "</span>");
-    if (totalEvidence > 0) metaItems.push('<span class="tnum">已交叉比对 ' + totalEvidence + " 份外部权威来源</span>");
-    else if (meta.bvid) metaItems.push('<span class="tnum">' + esc(meta.bvid) + "</span>");
+    if (meta.owner) metaItems.push('<span class="ov-meta-item">UP 主：' + esc(meta.owner) + "</span>");
+    if (meta.duration) metaItems.push('<span class="ov-meta-item tnum">时长 ' + fmtDur(meta.duration) + "</span>");
+    if (meta.part) metaItems.push('<span class="ov-meta-item">P' + esc(meta.page || 1) + " " + esc(meta.part) + "</span>");
+    if (totalEvidence > 0) metaItems.push('<span class="ov-meta-item tnum">已交叉比对 ' + totalEvidence + " 份外部权威来源</span>");
+    else if (meta.bvid) metaItems.push('<span class="ov-meta-item tnum">' + esc(meta.bvid) + "</span>");
 
     // Module ④: 视频内容总结 — 3-Column Bento Grid (gracefully hidden when key_points is empty)
     var kps = report.key_points || [];
@@ -2194,7 +2259,7 @@
       + '<div class="ov-subject-bar">'
       + '<div class="ov-subject-left">'
       + '<h1 class="ov-subject-title">' + esc(meta.title || "未命名视频") + "</h1>"
-      + '<div class="ov-subject-meta">' + metaItems.join('<span class="ov-meta-sep">·</span>') + "</div>"
+      + '<div class="ov-subject-meta">' + metaItems.join("") + "</div>"
       + "</div>"
       + '<div class="ov-subject-right">'
       + overviewSourceBadgeHtml(meta)
@@ -2267,13 +2332,22 @@
     var conf = claimConfScore(claim.verdict);
     var idxLabel = "分论点 " + String(claimNumber).padStart(2, "0") + " / " + String(totalClaims).padStart(2, "0");
 
-    // Non-time sources remain static & non-clickable; valid timestamps are clickable gold chips
+    // Non-time sources remain static & non-clickable; valid timestamps link to original video at timestamp when bvid is present
     var rawTs = String(claim.timestamp || "").trim();
-    var tsDisplay = rawTs
-      ? renderTsChip(rawTs, "", isValidTimestamp(rawTs) ? "原视频" : "")
-      : (claim.source_location && claim.source_location !== "subtitle"
-          ? '<span class="ts-chip static">' + esc(claim.source_location === "title" ? "视频标题" : (claim.source_location === "description" ? "视频简介" : claim.source_location)) + "</span>"
-          : "");
+    var repMeta = (report && report.meta) || {};
+    var tsDisplay = "";
+    if (rawTs) {
+      if (isValidTimestamp(rawTs) && repMeta.bvid) {
+        var sec = Math.max(0, Math.floor(parseTsSec(rawTs)));
+        var videoHref = "https://www.bilibili.com/video/" + encodeURIComponent(repMeta.bvid)
+          + "?p=" + (Number(repMeta.page) || 1) + "&t=" + sec;
+        tsDisplay = '<a class="ts-chip clickable tnum" href="' + esc(videoHref) + '" target="_blank" rel="noopener noreferrer" title="在新标签页打开 B 站原视频对应时间点">原视频 ' + esc(rawTs) + " ↗</a>";
+      } else {
+        tsDisplay = renderTsChip(rawTs, "", isValidTimestamp(rawTs) ? "原视频" : "");
+      }
+    } else if (claim.source_location && claim.source_location !== "subtitle") {
+      tsDisplay = '<span class="ts-chip static">' + esc(claim.source_location === "title" ? "视频标题" : (claim.source_location === "description" ? "视频简介" : claim.source_location)) + "</span>";
+    }
 
     // Stamp headline: verdict label (plus short cue if one_line_verdict is very concise)
     var stampText = claim.verdict_label || bucketShortLabel(bucket);
@@ -2380,11 +2454,7 @@
       + "</div>";
   }
 
-  function renderClaimsPage(stage, report) {
-    var claimsAll = report.claims || [];
-    var bCounts = computeBucketCounts(claimsAll);
-    var totalClaims = claimsAll.length;
-
+  function buildVisibleClaims(claimsAll) {
     var indexedClaims = claimsAll.map(function (c, i) { return { idx: i, claim: c, bucket: claimBucket(c.verdict) }; });
     var visibleClaims = indexedClaims.filter(function (item) {
       return state.claimFilter === "all" || item.bucket === state.claimFilter;
@@ -2393,17 +2463,11 @@
       state.claimFilter = "all";
       visibleClaims = indexedClaims;
     }
-    var activeItem = visibleClaims.find(function (item) { return item.idx === state.selectedClaimIdx; }) || visibleClaims[0] || null;
-    if (activeItem) state.selectedClaimIdx = activeItem.idx;
+    return visibleClaims;
+  }
 
-    // Vibrant non-zero filter pills (Zero-Count Silence Rule!)
-    var filters = [{ k: "all", label: "全部", cnt: totalClaims, cls: "", dot: "" }];
-    if (bCounts.false) filters.push({ k: "false", label: "不可信", cnt: bCounts.false, cls: "f-red", dot: "var(--red-dot)" });
-    if (bCounts.caution) filters.push({ k: "caution", label: "需限定", cnt: bCounts.caution, cls: "f-amber", dot: "var(--amber-dot)" });
-    if (bCounts.neutral) filters.push({ k: "neutral", label: "证据不足", cnt: bCounts.neutral, cls: "f-neutral", dot: "var(--muted)" });
-    if (bCounts.credible) filters.push({ k: "credible", label: "可信", cnt: bCounts.credible, cls: "f-green", dot: "var(--green-dot)" });
-
-    var listRowsHtml = visibleClaims.length
+  function buildClaimListRowsHtml(visibleClaims, activeItem) {
+    return visibleClaims.length
       ? visibleClaims.map(function (item) {
           var c = item.claim;
           var on = activeItem && item.idx === activeItem.idx;
@@ -2428,6 +2492,69 @@
             + "</div></button>";
         }).join("")
       : '<div style="padding:24px 14px;color:var(--sub);font-size:13px;text-align:center;">本视频未识别出需警示的可核查硬事实主张。</div>';
+  }
+
+  function applyClaimFilterSmooth(stage, report, nextFilter) {
+    if (state.claimFilter === nextFilter) return;
+    state.claimFilter = nextFilter;
+
+    var claimsAll = report.claims || [];
+    var totalClaims = claimsAll.length;
+    var visibleClaims = buildVisibleClaims(claimsAll);
+    var prevIdx = state.selectedClaimIdx;
+    var activeItem = visibleClaims.find(function (item) { return item.idx === prevIdx; }) || visibleClaims[0] || null;
+    if (activeItem) state.selectedClaimIdx = activeItem.idx;
+
+    stage.querySelectorAll("[data-filter]").forEach(function (btn) {
+      var k = btn.getAttribute("data-filter");
+      var on = k === state.claimFilter;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    var cntEl = $("listCount");
+    if (cntEl) cntEl.textContent = visibleClaims.length + " / " + totalClaims;
+
+    var listEl = $("indexList");
+    if (listEl) {
+      listEl.classList.remove("filter-animate");
+      listEl.innerHTML = buildClaimListRowsHtml(visibleClaims, activeItem)
+        + '<div class="index-active-bar" id="indexActiveBar" aria-hidden="true"></div>';
+      void listEl.offsetWidth;
+      listEl.classList.add("filter-animate");
+      listEl.querySelectorAll("[data-select-idx]").forEach(function (btn) {
+        btn.onclick = function () {
+          selectClaimSmooth(parseInt(btn.getAttribute("data-select-idx"), 10), { fromClick: true });
+        };
+      });
+      syncIndexActiveBar(false);
+      observeIndexResize();
+    }
+
+    var pane = $("readerPane");
+    if (pane && (!activeItem || activeItem.idx !== prevIdx)) {
+      pane.innerHTML = renderReaderHtml(report, activeItem ? activeItem.claim : null, activeItem ? (activeItem.idx + 1) : 0, totalClaims, true);
+      bindReaderAndTsActions(report, activeItem ? activeItem.claim : null);
+    }
+  }
+
+  function renderClaimsPage(stage, report) {
+    var claimsAll = report.claims || [];
+    var bCounts = computeBucketCounts(claimsAll);
+    var totalClaims = claimsAll.length;
+
+    var visibleClaims = buildVisibleClaims(claimsAll);
+    var activeItem = visibleClaims.find(function (item) { return item.idx === state.selectedClaimIdx; }) || visibleClaims[0] || null;
+    if (activeItem) state.selectedClaimIdx = activeItem.idx;
+
+    // Vibrant non-zero filter pills (Zero-Count Silence Rule!)
+    var filters = [{ k: "all", label: "全部", cnt: totalClaims, cls: "", dot: "" }];
+    if (bCounts.false) filters.push({ k: "false", label: "不可信", cnt: bCounts.false, cls: "f-red", dot: "var(--red-dot)" });
+    if (bCounts.caution) filters.push({ k: "caution", label: "需限定", cnt: bCounts.caution, cls: "f-amber", dot: "var(--amber-dot)" });
+    if (bCounts.neutral) filters.push({ k: "neutral", label: "证据不足", cnt: bCounts.neutral, cls: "f-neutral", dot: "var(--muted)" });
+    if (bCounts.credible) filters.push({ k: "credible", label: "可信", cnt: bCounts.credible, cls: "f-green", dot: "var(--green-dot)" });
+
+    var listRowsHtml = buildClaimListRowsHtml(visibleClaims, activeItem);
 
     // Collapsible Allowed Rhetoric at bottom of Left Index (Zero-Count Silence: hide when empty)
     var allowed = report.allowed_rhetoric || [];
@@ -2465,22 +2592,19 @@
       ? '<div class="list-collapsibles">' + anomaliesHtml + rhetoricHtml + "</div>"
       : "";
 
-    stage.innerHTML = '<section class="claims-stage page-animate">'
+    stage.innerHTML = '<section class="claims-stage page-animate" data-switch-dir="' + (state.claimSwitchDir >= 0 ? "down" : "up") + '">'
       + '<div class="claims-toolbar">'
       + '<div class="filter-pills" role="group" aria-label="按可信度筛选">'
       + filters.map(function (f) {
           var isOn = state.claimFilter === f.k;
           return '<button type="button" class="filter-pill tactile ' + f.cls + (isOn ? " active" : "") + '" data-filter="' + f.k + '" aria-pressed="' + String(isOn) + '">'
-            + (f.dot && !isOn ? '<span class="dot" style="background:' + f.dot + '"></span>' : "")
+            + (f.dot ? '<span class="dot" style="background:' + f.dot + '"></span>' : "")
             + "<span>" + f.label + "</span>"
             + '<span class="cnt tnum">' + f.cnt + "</span>"
             + "</button>";
         }).join("")
       + "</div>"
-      + '<div class="claims-toolbar-meta">'
-      + "<span>按风险优先级排序</span>"
-      + '<span class="kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换分论点</span>'
-      + "</div></div>"
+      + "</div>"
 
       + '<div class="master-detail">'
       + '<aside class="claims-list-panel">'
@@ -2488,7 +2612,7 @@
       + "<span>分论点索引</span>"
       + '<span class="mono-meta tnum" id="listCount">' + visibleClaims.length + " / " + totalClaims + "</span>"
       + "</div>"
-      + '<div class="claims-items-stack" id="indexList">' + listRowsHtml + "</div>"
+      + '<div class="claims-items-stack" id="indexList">' + listRowsHtml + '<div class="index-active-bar" id="indexActiveBar" aria-hidden="true"></div></div>'
       + collapsiblesHtml
       + "</aside>"
 
@@ -2497,16 +2621,18 @@
       + "</article>"
       + "</div></section>";
 
+    syncIndexActiveBar(false);
+    observeIndexResize();
+
     stage.querySelectorAll("[data-select-idx]").forEach(function (btn) {
       btn.onclick = function () {
-        selectClaimSmooth(parseInt(btn.getAttribute("data-select-idx"), 10));
+        selectClaimSmooth(parseInt(btn.getAttribute("data-select-idx"), 10), { fromClick: true });
       };
     });
 
     stage.querySelectorAll("[data-filter]").forEach(function (btn) {
       btn.onclick = function () {
-        state.claimFilter = btn.getAttribute("data-filter");
-        renderClaimsPage(stage, report);
+        applyClaimFilterSmooth(stage, report, btn.getAttribute("data-filter"));
       };
     });
 
@@ -2593,24 +2719,113 @@
     });
   }
 
-  function selectClaimSmooth(idx) {
+  var _indexResizeObserver = null;
+  function observeIndexResize() {
+    var listEl = $("indexList");
+    if (!listEl) return;
+    if (_indexResizeObserver) {
+      _indexResizeObserver.disconnect();
+      _indexResizeObserver = null;
+    }
+    if (typeof ResizeObserver !== "undefined") {
+      _indexResizeObserver = new ResizeObserver(function () {
+        syncIndexActiveBar(false);
+      });
+      _indexResizeObserver.observe(listEl);
+    }
+  }
+
+  function scrollClaimRowIntoView(listEl, row, smooth) {
+    if (!listEl || !row) return;
+    if (listEl.scrollHeight <= listEl.clientHeight + 2) return;
+    var rowTop = row.offsetTop;
+    var rowBottom = rowTop + row.offsetHeight;
+    var viewTop = listEl.scrollTop;
+    var viewBottom = viewTop + listEl.clientHeight;
+    var targetTop = null;
+    if (rowTop < viewTop + 6) {
+      targetTop = Math.max(0, rowTop - 6);
+    } else if (rowBottom > viewBottom - 6) {
+      targetTop = Math.max(0, rowBottom - listEl.clientHeight + 6);
+    }
+    if (targetTop !== null) {
+      if (smooth && listEl.scrollTo) {
+        listEl.scrollTo({ top: targetTop, behavior: "smooth" });
+      } else {
+        listEl.scrollTop = targetTop;
+      }
+    }
+  }
+
+  function syncIndexActiveBar(animate) {
+    var bar = $("indexActiveBar");
+    var row = document.querySelector("#indexList .claim-item.selected");
+    if (!bar || !row) {
+      if (bar) bar.style.opacity = "0";
+      return;
+    }
+    var targetH = Math.max(18, row.offsetHeight - 30);
+    var targetY = row.offsetTop + 15;
+    if (!animate) {
+      bar.style.transition = "none";
+      bar.style.height = targetH + "px";
+      bar.style.transform = "translate3d(0, " + targetY + "px, 0)";
+      bar.style.opacity = "1";
+      void bar.offsetWidth;
+      bar.style.transition = "";
+      return;
+    }
+    bar.style.height = targetH + "px";
+    bar.style.transform = "translate3d(0, " + targetY + "px, 0)";
+    bar.style.opacity = "1";
+  }
+
+  function selectClaimSmooth(idx, opts) {
+    opts = opts || {};
     if (state.selectedClaimIdx === idx) return;
     var report = state.currentReport;
     if (!report || !report.claims || !report.claims[idx]) return;
+    var dir = idx >= state.selectedClaimIdx ? 1 : -1;
+    state.claimSwitchDir = dir;
     state.selectedClaimIdx = idx;
 
+    var cs = document.querySelector(".claims-stage");
+    if (cs) {
+      cs.setAttribute("data-switch-dir", dir >= 0 ? "down" : "up");
+    }
+
+    var selectedRow = null;
     document.querySelectorAll("#indexList .claim-item").forEach(function (row) {
       var active = parseInt(row.getAttribute("data-select-idx"), 10) === idx;
+      row.classList.remove("claim-just-selected");
       row.classList.toggle("selected", active);
-      if (active) row.setAttribute("aria-current", "true");
-      else row.removeAttribute("aria-current");
+      if (active) {
+        selectedRow = row;
+        row.setAttribute("aria-current", "true");
+        void row.offsetWidth;
+        row.classList.add("claim-just-selected");
+      } else {
+        row.removeAttribute("aria-current");
+      }
     });
+
+    var listEl = $("indexList");
+    if (selectedRow) {
+      scrollClaimRowIntoView(listEl, selectedRow, !opts.instantScroll);
+    }
+    syncIndexActiveBar(true);
 
     var pane = $("readerPane");
     if (pane) {
       var claim = report.claims[idx];
       pane.innerHTML = renderReaderHtml(report, claim, idx + 1, report.claims.length, true);
       bindReaderAndTsActions(report, claim);
+      if (opts.fromClick && window.innerWidth <= 1080 && pane.scrollIntoView) {
+        var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        requestAnimationFrame(function () {
+          pane.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
+        });
+      }
     }
   }
 
@@ -3233,11 +3448,7 @@
       var curPos = rows.findIndex(function (r) { return r.classList.contains("selected"); });
       var nextPos = ev.key === "ArrowDown" ? Math.min(rows.length - 1, curPos + 1) : Math.max(0, curPos - 1);
       if (rows[nextPos]) {
-        selectClaimSmooth(parseInt(rows[nextPos].getAttribute("data-select-idx"), 10));
-        var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (rows[nextPos].scrollIntoView) {
-          rows[nextPos].scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
-        }
+        selectClaimSmooth(parseInt(rows[nextPos].getAttribute("data-select-idx"), 10), { instantScroll: true });
       }
     });
 

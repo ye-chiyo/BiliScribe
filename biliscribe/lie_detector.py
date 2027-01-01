@@ -698,6 +698,83 @@ def _resolve_report_redirect_urls(
 _QUOTE_PUNCT_RE = re.compile(r"[\s，。！？、；：“”‘’\"'()（）【】\[\].,!?;:\-—…·]+")
 
 
+TRACE_MAX_ACTIVITIES = 80
+_SENSITIVE_TRACE_RE = re.compile(
+    r"(?i)("
+    r"(?:SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|buvid3|buvid4|ac_time_value|Cookie|Set-Cookie|Authorization)"
+    r"\s*[:=]\s*[^\s;,'\"]+"
+    r"|Bearer\s+[A-Za-z0-9._\-]+"
+    r"|(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PASSWORD)\s*[:=]\s*[^\s;,'\"]+"
+    r"|sk-[A-Za-z0-9_\-]{12,}"
+    r")"
+)
+
+
+def _sanitize_trace_text(text: Any, *, max_len: int = 180) -> str:
+    """脱敏并裁剪日志文本，避免泄露 Cookie/密钥或塞入大段原始字幕。"""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return ""
+    s = _SENSITIVE_TRACE_RE.sub("[REDACTED]", s)
+    if len(s) > max_len:
+        s = s[: max_len - 1].rstrip() + "…"
+    return s
+
+
+def _build_audit_trace(
+    *,
+    stages: list[dict[str, Any]],
+    total_duration_seconds: float,
+    tool_calls: int,
+    tool_errors: int,
+    activities: list[str],
+    activities_total: int | None = None,
+    error_stage: str = "",
+    error_stage_label: str = "",
+    error_summary: str = "",
+) -> dict[str, Any]:
+    """构建结构化且控体积的 meta.trace 日志对象。"""
+    clean_stages: list[dict[str, Any]] = []
+    for st in stages:
+        if not isinstance(st, dict):
+            continue
+        item: dict[str, Any] = {
+            "key": str(st.get("key") or "").strip(),
+            "label": str(st.get("label") or st.get("key") or "").strip(),
+            "duration_seconds": round(max(0.0, float(st.get("duration_seconds") or 0.0)), 3),
+            "status": str(st.get("status") or "ok").strip(),
+        }
+        note = _sanitize_trace_text(st.get("note") or "", max_len=120)
+        if note:
+            item["note"] = note
+        clean_stages.append(item)
+
+    sanitized_acts = [
+        cleaned
+        for raw in (activities or [])
+        for cleaned in [_sanitize_trace_text(raw, max_len=200)]
+        if cleaned
+    ]
+    total_seen = max(len(sanitized_acts), int(activities_total or 0))
+    kept_acts = sanitized_acts[-TRACE_MAX_ACTIVITIES:]
+    trace: dict[str, Any] = {
+        "stages": clean_stages,
+        "total_duration_seconds": round(max(0.0, float(total_duration_seconds or 0.0)), 3),
+        "tool_calls": max(0, int(tool_calls or 0)),
+        "tool_errors": max(0, int(tool_errors or 0)),
+        "activities_total": total_seen,
+        "activities_truncated": total_seen > TRACE_MAX_ACTIVITIES,
+        "activities": kept_acts,
+    }
+    if error_stage:
+        trace["error_stage"] = str(error_stage)
+        trace["error_stage_label"] = str(error_stage_label or error_stage)
+    clean_err = _sanitize_trace_text(error_summary, max_len=200)
+    if clean_err:
+        trace["error_summary"] = clean_err
+    return trace
+
+
 def _normalize_quote_text(text: str) -> str:
     return _QUOTE_PUNCT_RE.sub("", str(text or "").strip().lower())
 
@@ -1921,6 +1998,7 @@ class AuditJobManager:
                 "source": audit_input.source,
             },
             "tool_calls": 0,
+            "activities_total": 1,
             "activities": [f"[{time.strftime('%H:%M:%S')}] 已加入 AI 测谎队列（引擎：{BUILTIN_ENGINES[chosen_engine]['name']}）"],
             "created_at": now,
             "started_at": None,
@@ -1929,6 +2007,9 @@ class AuditJobManager:
             "report_id": None,
             "report": None,
             "error": "",
+            "error_stage": "",
+            "error_stage_label": "",
+            "stage_durations": [],
         }
         with self.lock:
             self.jobs[audit_id] = job
@@ -2020,14 +2101,18 @@ class AuditJobManager:
 
     def _append_activity(self, audit_id: str, text: str, *, stage: str | None = None,
                          stage_label: str | None = None, tool_inc: int = 0) -> None:
-        line = f"[{time.strftime('%H:%M:%S')}] {text}"
+        clean_text = _sanitize_trace_text(text, max_len=180)
+        if not clean_text:
+            return
+        line = f"[{time.strftime('%H:%M:%S')}] {clean_text}"
         with self.lock:
             job = self.jobs.get(audit_id)
             if job is None or job["status"] not in ("queued", "running"):
                 return
+            job["activities_total"] = int(job.get("activities_total", len(job["activities"]))) + 1
             job["activities"].append(line)
-            if len(job["activities"]) > 80:
-                del job["activities"][:-80]
+            if len(job["activities"]) > TRACE_MAX_ACTIVITIES:
+                del job["activities"][:-TRACE_MAX_ACTIVITIES]
             if stage:
                 job["stage"] = stage
             if stage_label:
@@ -2037,7 +2122,9 @@ class AuditJobManager:
             job["updated_at"] = time.time()
 
     def _finish(self, audit_id: str, status: str, stage: str, label: str, *,
-                report: dict[str, Any] | None = None, error: str = "") -> None:
+                report: dict[str, Any] | None = None, error: str = "",
+                error_stage: str = "", error_stage_label: str = "",
+                stage_durations: list[dict[str, Any]] | None = None) -> None:
         now = time.time()
         with self.lock:
             job = self.jobs.get(audit_id)
@@ -2053,7 +2140,15 @@ class AuditJobManager:
                 job["report"] = report
             if error:
                 job["error"] = error
-            job["activities"].append(f"[{time.strftime('%H:%M:%S')}] {label}")
+            if error_stage:
+                job["error_stage"] = error_stage
+                job["error_stage_label"] = error_stage_label or error_stage
+            if stage_durations is not None:
+                job["stage_durations"] = list(stage_durations)
+            job["activities_total"] = int(job.get("activities_total", len(job["activities"]))) + 1
+            job["activities"].append(f"[{time.strftime('%H:%M:%S')}] {_sanitize_trace_text(label, max_len=180)}")
+            if len(job["activities"]) > TRACE_MAX_ACTIVITIES:
+                del job["activities"][:-TRACE_MAX_ACTIVITIES]
 
     def _run_one(
         self,
@@ -2075,10 +2170,43 @@ class AuditJobManager:
             job["stage"] = "preparing"
             job["stage_label"] = "正在整理字幕语境与核查提示词"
 
-        prompt, coverage = build_audit_prompt(audit_input, strictness=strictness)
+        t_start = time.monotonic()
+        stages_trace: list[dict[str, Any]] = []
+
+        t_prep0 = time.monotonic()
+        try:
+            prompt, coverage = build_audit_prompt(audit_input, strictness=strictness)
+        except Exception as exc:
+            prep_sec = round(time.monotonic() - t_prep0, 3)
+            stages_trace.append({
+                "key": "prompt_prepare",
+                "label": "提示词准备",
+                "duration_seconds": prep_sec,
+                "status": "error",
+            })
+            self._finish(
+                audit_id,
+                "error",
+                "error",
+                f"提示词准备失败：{exc}",
+                error=str(exc),
+                error_stage="prompt_prepare",
+                error_stage_label="提示词准备",
+                stage_durations=stages_trace,
+            )
+            return
+
+        prep_sec = round(time.monotonic() - t_prep0, 3)
+        stages_trace.append({
+            "key": "prompt_prepare",
+            "label": "提示词准备",
+            "duration_seconds": prep_sec,
+            "status": "ok",
+            "note": f"{coverage['covered_segments']}/{coverage['total_segments']} 条字幕",
+        })
         self._append_activity(
             audit_id,
-            f"语境已就绪（{coverage['covered_segments']}/{coverage['total_segments']} 条字幕），准备调用本地引擎",
+            f"语境已就绪（{coverage['covered_segments']}/{coverage['total_segments']} 条字幕，耗时 {prep_sec}s），准备调用本地引擎",
             stage="launching",
             stage_label=f"正在调用本机 {BUILTIN_ENGINES[config.engine_id]['name']}…",
         )
@@ -2099,6 +2227,7 @@ class AuditJobManager:
                 tool_inc=1 if ev.kind == "tool" else 0,
             )
 
+        t_eng0 = time.monotonic()
         run_result = self.runner.run(
             config,
             prompt,
@@ -2107,39 +2236,158 @@ class AuditJobManager:
             cancel_event=cancel_event,
             on_event=on_event,
         )
+        eng_sec = round(max(float(run_result.duration_seconds or 0.0), time.monotonic() - t_eng0), 3)
 
         if cancel_event.is_set() or run_result.status == "cancelled":
-            self._finish(audit_id, "cancelled", "cancelled", "已取消核查", error="用户已取消核查。")
+            stages_trace.append({
+                "key": "engine_execution",
+                "label": "引擎执行",
+                "duration_seconds": eng_sec,
+                "status": "cancelled",
+            })
+            self._finish(
+                audit_id,
+                "cancelled",
+                "cancelled",
+                "已取消核查",
+                error="用户已取消核查。",
+                error_stage="engine_execution",
+                error_stage_label="引擎执行",
+                stage_durations=stages_trace,
+            )
             return
         if run_result.status == "timeout":
-            self._finish(audit_id, "timeout", "timeout", "核查超时已自动停止", error=run_result.error_message)
+            stages_trace.append({
+                "key": "engine_execution",
+                "label": "引擎执行",
+                "duration_seconds": eng_sec,
+                "status": "timeout",
+            })
+            self._finish(
+                audit_id,
+                "timeout",
+                "timeout",
+                "核查超时已自动停止",
+                error=run_result.error_message,
+                error_stage="engine_execution",
+                error_stage_label="引擎执行",
+                stage_durations=stages_trace,
+            )
             return
         if run_result.status != "ok":
-            self._finish(audit_id, "error", "error", "核查执行失败", error=run_result.error_message)
+            stages_trace.append({
+                "key": "engine_execution",
+                "label": "引擎执行",
+                "duration_seconds": eng_sec,
+                "status": "error",
+            })
+            self._finish(
+                audit_id,
+                "error",
+                "error",
+                "核查执行失败",
+                error=run_result.error_message,
+                error_stage="engine_execution",
+                error_stage_label="引擎执行",
+                stage_durations=stages_trace,
+            )
             return
+
+        stages_trace.append({
+            "key": "engine_execution",
+            "label": "引擎执行",
+            "duration_seconds": eng_sec,
+            "status": "ok" if not (run_result.tool_calls > 0 and run_result.tool_errors >= run_result.tool_calls) else "degraded",
+        })
 
         with self.lock:
             observed_tools = max(int(self.jobs[audit_id].get("tool_calls", 0)), run_result.tool_calls)
             self.jobs[audit_id]["tool_calls"] = observed_tools
 
-        report = parse_audit_output(
-            run_result.output_text,
-            audit_input=audit_input,
-            engine_id=config.engine_id,
-            strictness=strictness,
-            coverage=coverage,
-            duration_seconds=run_result.duration_seconds,
+        t_parse0 = time.monotonic()
+        try:
+            report = parse_audit_output(
+                run_result.output_text,
+                audit_input=audit_input,
+                engine_id=config.engine_id,
+                strictness=strictness,
+                coverage=coverage,
+                duration_seconds=run_result.duration_seconds,
+                tool_calls=observed_tools,
+                tool_errors=run_result.tool_errors,
+            )
+        except Exception as exc:
+            parse_sec = round(time.monotonic() - t_parse0, 3)
+            stages_trace.append({
+                "key": "parse_and_verify",
+                "label": "解析与外链校验",
+                "duration_seconds": parse_sec,
+                "status": "error",
+            })
+            self._finish(
+                audit_id,
+                "error",
+                "error",
+                f"解析与外链校验失败：{exc}",
+                error=str(exc),
+                error_stage="parse_and_verify",
+                error_stage_label="解析与外链校验",
+                stage_durations=stages_trace,
+            )
+            return
+
+        parse_sec = round(time.monotonic() - t_parse0, 3)
+        parse_status = "ok"
+        parse_note = ""
+        if report.get("parse_mode") == "markdown_fallback":
+            parse_status = "degraded"
+            parse_note = "JSON 解析降级为 Markdown"
+        stages_trace.append({
+            "key": "parse_and_verify",
+            "label": "解析与外链校验",
+            "duration_seconds": parse_sec,
+            "status": parse_status,
+            "note": parse_note,
+        })
+
+        with self.lock:
+            cur_job = self.jobs.get(audit_id) or {}
+            acts_snapshot = list(cur_job.get("activities") or [])
+            acts_total = int(cur_job.get("activities_total", len(acts_snapshot)))
+
+        total_sec = round(max(eng_sec, time.monotonic() - t_start), 3)
+        report["meta"]["trace"] = _build_audit_trace(
+            stages=stages_trace,
+            total_duration_seconds=total_sec,
             tool_calls=observed_tools,
             tool_errors=run_result.tool_errors,
+            activities=acts_snapshot,
+            activities_total=acts_total,
         )
+
         settings = self.settings_store.load()
-        self.history_store.save(report, max_items=int(settings.get("history_limit", 50)))
+        try:
+            self.history_store.save(report, max_items=int(settings.get("history_limit", 50)))
+        except Exception as exc:
+            self._finish(
+                audit_id,
+                "error",
+                "error",
+                f"历史记录落盘失败：{exc}",
+                error=str(exc),
+                error_stage="history_save",
+                error_stage_label="历史记录落盘",
+                stage_durations=stages_trace,
+            )
+            return
+
         self._finish(
             audit_id,
             "done",
             "done",
             f"核查完成 · {report['overview']['verdict_title']}",
             report=report,
+            stage_durations=stages_trace,
         )
 
 
