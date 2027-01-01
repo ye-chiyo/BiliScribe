@@ -2376,12 +2376,19 @@ html[data-theme="light"] a.evidence-card:hover .ev-arrow {
 .ev-domain-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sub);
   word-break: break-all;
+}
+.ev-source-label {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  flex: none;
 }
 .ev-domain-dot {
   width: 6px;

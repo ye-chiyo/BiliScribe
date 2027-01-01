@@ -1281,3 +1281,106 @@ def test_thesis_statement_parsing_and_legacy_report_compatibility():
     assert rep_legacy["key_points"] == []
     assert "视频核心主张" not in render_report_markdown(rep_legacy)
     assert "含 1 处明确虚假信息与 1 处误导性夸大" in render_report_html(rep_legacy)
+
+
+def test_google_redirect_url_resolution_and_source_attribution(tmp_path, monkeypatch):
+    import httpx
+    from biliscribe import lie_detector as ld
+
+    redirect_article = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_ARTICLE"
+    redirect_home = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_HOME"
+    redirect_fail = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_FAIL"
+    target_article = "https://www.yolegroup.com/product/report/china-wfe-2026/"
+    target_home = "https://example.org/"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == redirect_article:
+            if request.method == "HEAD":
+                return httpx.Response(405)
+            return httpx.Response(302, headers={"Location": target_article})
+        if url == redirect_home:
+            return httpx.Response(302, headers={"Location": target_home})
+        if url == redirect_fail:
+            raise httpx.ConnectTimeout("timeout")
+        return httpx.Response(200)
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.Client
+
+    def fake_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+
+    assert ld._is_google_redirect_url(redirect_article) is True
+    assert ld._is_google_redirect_url(target_article) is False
+    assert ld._resolve_redirect_url(redirect_article) == target_article
+    assert ld._resolve_redirect_url(redirect_fail) == redirect_fail
+
+    inp = _sample_input()
+    _, cov = build_audit_prompt(inp)
+    payload = json.loads(_sample_json_output())
+    payload["claims"][0]["evidence"] = [
+        {
+            "title": "Yole WFE Report",
+            "url": redirect_article,
+            "publisher": "Yole Group",
+            "date": "2026",
+            "stance": "refutes",
+            "excerpt": "Sample excerpt.",
+            "chinese_explanation": "示例释义。",
+        },
+        {
+            "title": "Homepage",
+            "url": redirect_home,
+            "publisher": "",
+            "date": "",
+            "stance": "context",
+            "excerpt": "Home excerpt.",
+            "chinese_explanation": "主页释义。",
+        },
+    ]
+
+    rep = parse_audit_output(
+        json.dumps(payload, ensure_ascii=False),
+        audit_input=inp,
+        engine_id="gemini",
+        strictness="balanced",
+        coverage=cov,
+        duration_seconds=1.0,
+        tool_calls=1,
+    )
+    target_claim_text = payload["claims"][0]["claim_text"]
+    target_claim = next(c for c in rep["claims"] if c["claim_text"] == target_claim_text)
+    evs = target_claim["evidence"]
+    assert evs[0]["url"] == target_article
+    assert evs[0]["is_homepage_only"] is False
+    assert evs[1]["url"] == target_home
+    assert evs[1]["is_homepage_only"] is True
+
+    md = render_report_markdown(rep)
+    assert f"[Yole WFE Report]({target_article})" in md
+    assert "<sub>出处：Yole Group · yolegroup.com</sub>" in md
+
+    html_doc = render_report_html(rep)
+    assert f'href="{target_article}"' in html_doc
+    assert '<div class="ev-source">出处：Yole Group · yolegroup.com</div>' in html_doc
+
+    # Verify AuditHistoryStore.get() lazily resolves and persists legacy redirect URLs
+    store = AuditHistoryStore(directory=tmp_path)
+    legacy_rep = json.loads(json.dumps(rep))
+    legacy_rep["id"] = "rep_legacy_redirect"
+    legacy_claim = next(c for c in legacy_rep["claims"] if c["claim_text"] == target_claim_text)
+    legacy_claim["evidence"][0]["url"] = redirect_article
+    store.save(legacy_rep)
+
+    loaded = store.get("rep_legacy_redirect")
+    assert loaded is not None
+    loaded_claim = next(c for c in loaded["claims"] if c["claim_text"] == target_claim_text)
+    assert loaded_claim["evidence"][0]["url"] == target_article
+    persisted = json.loads((tmp_path / "rep_legacy_redirect.json").read_text(encoding="utf-8"))
+    persisted_claim = next(c for c in persisted["claims"] if c["claim_text"] == target_claim_text)
+    assert persisted_claim["evidence"][0]["url"] == target_article
+

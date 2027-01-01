@@ -2324,7 +2324,9 @@
             + excerptHtml
             + ((domainLabel || kindLabel)
                 ? '<div class="ev-footer">'
-                  + (domainLabel ? '<span class="ev-domain-wrap"><span class="ev-domain-dot"></span>' + esc(domainLabel) + "</span>" : "<span></span>")
+                  + (domainLabel
+                    ? '<span class="ev-domain-wrap"><span class="ev-domain-dot"></span><span class="ev-source-label">出处：</span>' + esc(domainLabel) + "</span>"
+                    : '<span class="ev-source-label">出处：' + esc(kindLabel) + "</span>")
                   + (kindLabel ? '<span class="ev-kind">' + esc(kindLabel) + "</span>" : "")
                   + "</div>"
                 : "");
