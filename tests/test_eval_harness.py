@@ -164,6 +164,7 @@ def test_eval_real_engine_wiring_and_timeout_reporting(monkeypatch):
     assert isinstance(seen_configs[0], EngineConfig)
     assert seen_configs[0].engine_id == "codex"
     assert summary["passed_cases"] == 0
+    assert summary["schema_parse_rate"] == 0.0
     assert results[0]["engine_status"] == "timeout"
     assert any("engine_status=timeout" in f for f in results[0]["failures"])
     assert "engine_status=timeout: 执行超时" in markdown

@@ -39,8 +39,12 @@ ASR_MODEL = os.environ.get("BILISCRIBE_ASR_MODEL", "paraformer-zh")
 
 mcp = FastMCP(
     "BiliScribe",
-    instructions=("本地 B 站字幕提取和本地音频转写。仅调用 extract_subtitles "
-                  "读取 B 站已有字幕；transcribe_local_audio 只处理允许目录内的本地音频。"),
+    instructions=(
+        "本地 B 站字幕提取、本地音频转写与 AI 核查辅助。"
+        "仅调用 extract_subtitles 读取 B 站已有字幕；transcribe_local_audio 只处理允许目录内的本地音频。"
+        "另提供 build_audit_package、list_audit_history 与 get_audit_report 用于生成防注入核查任务包及只读查询本地核查历史，"
+        "严禁下载视频音频或嵌套拉起本地 Agent CLI。"
+    ),
     log_level="ERROR",
 )
 _engine: ParaformerEngine | None = None

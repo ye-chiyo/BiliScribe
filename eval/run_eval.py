@@ -321,7 +321,7 @@ def score_case_result(
 def summarize_eval_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(results)
     passed = sum(1 for r in results if r["passed"])
-    structured = sum(1 for r in results if r["parse_mode"] != "markdown_fallback")
+    structured = sum(1 for r in results if r["parse_mode"] == "structured")
     quote_rates = [r["quote_verified_rate"] for r in results if r["quote_verified_rate"] is not None]
 
     categories: dict[str, dict[str, Any]] = {}
