@@ -1384,3 +1384,105 @@ def test_google_redirect_url_resolution_and_source_attribution(tmp_path, monkeyp
     persisted_claim = next(c for c in persisted["claims"] if c["claim_text"] == target_claim_text)
     assert persisted_claim["evidence"][0]["url"] == target_article
 
+
+def test_url_verification_multi_angle_retries(monkeypatch):
+    import httpx
+    from biliscribe import lie_detector as ld
+
+    redir_429_ok = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_429_OK"
+    redir_429_exhaust = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_429_EXHAUST"
+    redir_403_waf = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_403_WAF"
+    redir_404_dead = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_404_DEAD"
+    redir_timeout_target = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_TIMEOUT_TARGET"
+
+    url_429_ok = "https://www.example.com/retry-ok"
+    url_429_exhaust = "https://www.example.com/always-429"
+    url_403_waf = "https://www.yolegroup.com/report/2026"
+    url_404_dead = "https://www.example.com/missing-page"
+    url_timeout_target = "https://www.example.com/slow-page"
+
+    counters = {"429_ok": 0, "429_exhaust": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u == redir_429_ok:
+            return httpx.Response(302, headers={"Location": url_429_ok})
+        if u == url_429_ok:
+            counters["429_ok"] += 1
+            if counters["429_ok"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0.01"})
+            return httpx.Response(200)
+
+        if u == redir_429_exhaust:
+            return httpx.Response(302, headers={"Location": url_429_exhaust})
+        if u == url_429_exhaust:
+            counters["429_exhaust"] += 1
+            return httpx.Response(429, headers={"Retry-After": "0.01"})
+
+        if u == redir_403_waf:
+            return httpx.Response(302, headers={"Location": url_403_waf})
+        if u == url_403_waf:
+            return httpx.Response(403)
+
+        if u == redir_404_dead:
+            return httpx.Response(302, headers={"Location": url_404_dead})
+        if u == url_404_dead:
+            return httpx.Response(404)
+
+        if u == redir_timeout_target:
+            return httpx.Response(302, headers={"Location": url_timeout_target})
+        if u == url_timeout_target:
+            raise httpx.ConnectTimeout("target timeout")
+
+        return httpx.Response(200)
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.Client
+
+    def fake_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    sleeps: list[float] = []
+    noop_sleep = lambda s: sleeps.append(s)
+
+    # 1) 429 with Retry-After recovers on retry
+    res_ok = ld._resolve_and_verify_url(redir_429_ok, sleep_fn=noop_sleep)
+    assert res_ok["url"] == url_429_ok
+    assert res_ok["domain"] == "example.com"
+    assert res_ok["url_status"] == 200
+    assert res_ok["url_check"] == "ok"
+    assert res_ok["is_not_found"] is False
+
+    # 2) Exhausted 429 still preserves resolved real URL & domain, not mislabeled 404
+    res_429 = ld._resolve_and_verify_url(redir_429_exhaust, max_retries=1, sleep_fn=noop_sleep)
+    assert res_429["url"] == url_429_exhaust
+    assert res_429["domain"] == "example.com"
+    assert res_429["url_status"] == 429
+    assert res_429["url_check"] == "rate_limited"
+    assert res_429["is_not_found"] is False
+
+    # 3) 403 WAF is marked blocked, not 404
+    res_403 = ld._resolve_and_verify_url(redir_403_waf, sleep_fn=noop_sleep)
+    assert res_403["url"] == url_403_waf
+    assert res_403["domain"] == "yolegroup.com"
+    assert res_403["url_status"] == 403
+    assert res_403["url_check"] == "blocked"
+    assert res_403["is_not_found"] is False
+
+    # 4) 404 is marked not_found
+    res_404 = ld._resolve_and_verify_url(redir_404_dead, sleep_fn=noop_sleep)
+    assert res_404["url"] == url_404_dead
+    assert res_404["url_status"] == 404
+    assert res_404["url_check"] == "not_found"
+    assert res_404["is_not_found"] is True
+
+    # 5) Target timeout after Google redirect still preserves real URL
+    res_to = ld._resolve_and_verify_url(redir_timeout_target, max_retries=1, sleep_fn=noop_sleep)
+    assert res_to["url"] == url_timeout_target
+    assert res_to["domain"] == "example.com"
+    assert res_to["url_check"] == "timeout"
+    assert res_to["is_not_found"] is False
+
+

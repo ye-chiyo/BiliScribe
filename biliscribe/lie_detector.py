@@ -7,6 +7,7 @@ import html
 import json
 import os
 import queue
+import random
 import re
 import tempfile
 import threading
@@ -305,6 +306,25 @@ def _is_homepage_only_url(url: str) -> bool:
 
 _GOOGLE_REDIRECT_HOSTS = ("vertexaisearch.cloud.google.com",)
 _GOOGLE_REDIRECT_PATH_PREFIX = "/grounding-api-redirect/"
+_URL_PROBE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+
+def _extract_domain(url: str) -> str:
+    """提取 URL 的规范化域名（去掉 www. 前缀）。"""
+    safe = _safe_http_url(url)
+    if not safe:
+        return ""
+    host = urlsplit(safe).netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
 
 
 def _is_google_redirect_url(url: str) -> bool:
@@ -319,54 +339,170 @@ def _is_google_redirect_url(url: str) -> bool:
     )
 
 
-def _resolve_redirect_url(
+def _parse_retry_after(value: str | None, *, max_wait: float = 3.0) -> float | None:
+    if not value:
+        return None
+    try:
+        secs = float(str(value).strip())
+    except ValueError:
+        return None
+    if 0.0 <= secs <= max_wait:
+        return secs
+    return None
+
+
+def _probe_single_hop(
+    http_client: Any,
+    url: str,
+    *,
+    timeout: float,
+    max_retries: int,
+    sleep_fn: Any,
+) -> tuple[int | None, str, str]:
+    """对单跳 URL 执行多角度轻量探测：HEAD -> GET 降级 + 429/5xx 退避重试 + 超时重试。
+
+    返回 (status_code, location, check_state)。
+    """
+    import httpx
+
+    last_state = "unreachable"
+    for attempt in range(max_retries + 1):
+        try:
+            resp = http_client.head(
+                url,
+                headers=_URL_PROBE_HEADERS,
+                follow_redirects=False,
+                timeout=timeout,
+            )
+            status_code = resp.status_code
+            location = resp.headers.get("location") or ""
+            retry_after = resp.headers.get("retry-after")
+
+            # 部分站点/CDN 对 HEAD 返回 400/403/404/405/501，降级为只读响应头的 GET
+            if status_code in (400, 403, 404, 405, 501):
+                with http_client.stream(
+                    "GET",
+                    url,
+                    headers=_URL_PROBE_HEADERS,
+                    follow_redirects=False,
+                    timeout=timeout,
+                ) as get_resp:
+                    status_code = get_resp.status_code
+                    location = get_resp.headers.get("location") or ""
+                    retry_after = get_resp.headers.get("retry-after")
+        except httpx.TimeoutException:
+            last_state = "timeout"
+            if attempt < max_retries:
+                sleep_fn(0.35 * (attempt + 1))
+                continue
+            return None, "", last_state
+        except Exception:
+            last_state = "unreachable"
+            if attempt < max_retries:
+                sleep_fn(0.3)
+                continue
+            return None, "", last_state
+
+        if status_code == 429 or status_code in (502, 503, 504):
+            last_state = "rate_limited" if status_code == 429 else "error"
+            if attempt < max_retries:
+                wait_s = _parse_retry_after(retry_after, max_wait=3.0)
+                if wait_s is None:
+                    wait_s = min(2.5, 0.4 * (2 ** attempt) + random.uniform(0.05, 0.25))
+                sleep_fn(wait_s)
+                continue
+            return status_code, location, last_state
+
+        if 200 <= status_code < 400:
+            return status_code, location, "ok"
+        if status_code in (404, 410):
+            return status_code, location, "not_found"
+        if status_code in (401, 403):
+            return status_code, location, "blocked"
+        return status_code, location, "error"
+
+    return None, "", last_state
+
+
+def _resolve_and_verify_url(
     url: str,
     *,
     client: Any | None = None,
     timeout: float = 5.0,
-    max_hops: int = 3,
-) -> str:
-    """解析 Google 搜索中转链接的真实目标网址；失败或超时时保留原链接。"""
+    max_hops: int = 5,
+    max_retries: int = 2,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """解析 Google 中转链接并探测最终真实网址，保留阶段性跳转成果。"""
     safe = _safe_http_url(url)
-    if not safe or not _is_google_redirect_url(safe):
-        return safe
+    if not safe:
+        return {
+            "url": "",
+            "domain": "",
+            "is_homepage_only": False,
+            "url_status": None,
+            "url_check": "invalid",
+            "is_not_found": False,
+        }
 
     import httpx
 
     owns_client = client is None
     http_client = client or httpx.Client(follow_redirects=False, timeout=timeout)
     current = safe
+    final_status: int | None = None
+    final_check = "unreachable"
     try:
         for _ in range(max_hops):
-            try:
-                resp = http_client.head(current, follow_redirects=False, timeout=timeout)
-                if resp.status_code in (403, 405):
-                    with http_client.stream("GET", current, follow_redirects=False, timeout=timeout) as get_resp:
-                        status_code = get_resp.status_code
-                        location = get_resp.headers.get("location") or ""
-                else:
-                    status_code = resp.status_code
-                    location = resp.headers.get("location") or ""
-            except Exception:
-                return safe
+            status_code, location, check_state = _probe_single_hop(
+                http_client,
+                current,
+                timeout=timeout,
+                max_retries=max_retries,
+                sleep_fn=sleep_fn,
+            )
+            final_status = status_code
+            final_check = check_state
 
-            if 300 <= status_code < 400 and location:
+            if status_code is not None and 300 <= status_code < 400 and location:
                 next_url = _safe_http_url(urljoin(current, location))
                 if not next_url or next_url == current:
                     break
                 current = next_url
-                if not _is_google_redirect_url(current):
-                    return current
-            else:
-                break
-        return current if not _is_google_redirect_url(current) else safe
+                continue
+            break
     finally:
         if owns_client:
             http_client.close()
 
+    # 只要已跳出 Google 中转域名，就保留真实 URL，不因目标站 429/超时而回退
+    final_url = current if not _is_google_redirect_url(current) else safe
+    return {
+        "url": final_url,
+        "domain": _extract_domain(final_url),
+        "is_homepage_only": _is_homepage_only_url(final_url),
+        "url_status": final_status,
+        "url_check": final_check,
+        "is_not_found": final_status in (404, 410),
+    }
+
+
+def _resolve_redirect_url(
+    url: str,
+    *,
+    client: Any | None = None,
+    timeout: float = 5.0,
+    max_hops: int = 5,
+) -> str:
+    """解析 Google 搜索中转链接的真实目标网址；失败或超时时保留原链接。"""
+    safe = _safe_http_url(url)
+    if not safe or not _is_google_redirect_url(safe):
+        return safe
+    return _resolve_and_verify_url(safe, client=client, timeout=timeout, max_hops=max_hops)["url"]
+
 
 def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.0) -> bool:
-    """批量将报告中未解析的 Google 中转链接替换为原始链接，返回是否有更新。"""
+    """批量将报告中未解析的 Google 中转链接替换为原始链接并记录可访问性，返回是否有更新。"""
     claims = report.get("claims")
     if not isinstance(claims, list):
         return False
@@ -389,22 +525,43 @@ def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.
 
     import httpx
 
-    resolved_map: dict[str, str] = {}
+    resolved_map: dict[str, dict[str, Any]] = {}
+    domain_locks: dict[str, threading.Lock] = {}
+    domain_last_hit: dict[str, float] = {}
+    locks_guard = threading.Lock()
+
+    def _run_one(http_client: Any, target_url: str) -> dict[str, Any]:
+        host = _extract_domain(target_url) or "_default"
+        with locks_guard:
+            dlock = domain_locks.setdefault(host, threading.Lock())
+        with dlock:
+            last = domain_last_hit.get(host, 0.0)
+            elapsed = time.monotonic() - last
+            if elapsed < 0.25:
+                time.sleep(0.25 - elapsed)
+            res = _resolve_and_verify_url(target_url, client=http_client, timeout=timeout)
+            domain_last_hit[host] = time.monotonic()
+            return res
+
     with httpx.Client(follow_redirects=False, timeout=timeout) as client:
         if len(targets) == 1:
-            resolved_map[targets[0]] = _resolve_redirect_url(targets[0], client=client, timeout=timeout)
+            resolved_map[targets[0]] = _run_one(client, targets[0])
         else:
             workers = min(4, len(targets))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {
-                    pool.submit(_resolve_redirect_url, u, client=client, timeout=timeout): u
-                    for u in targets
-                }
+                futures = {pool.submit(_run_one, client, u): u for u in targets}
                 for fut, orig in futures.items():
                     try:
                         resolved_map[orig] = fut.result()
                     except Exception:
-                        resolved_map[orig] = orig
+                        resolved_map[orig] = {
+                            "url": orig,
+                            "domain": _extract_domain(orig),
+                            "is_homepage_only": _is_homepage_only_url(orig),
+                            "url_status": None,
+                            "url_check": "unreachable",
+                            "is_not_found": False,
+                        }
 
     changed = False
     for claim in claims:
@@ -414,10 +571,17 @@ def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.
             if not isinstance(ev, dict):
                 continue
             orig = _safe_http_url(str(ev.get("url") or ""))
-            resolved = resolved_map.get(orig)
+            info = resolved_map.get(orig)
+            if not info:
+                continue
+            resolved = info["url"]
             if resolved and resolved != orig:
                 ev["url"] = resolved
-                ev["is_homepage_only"] = _is_homepage_only_url(resolved)
+                ev["domain"] = info["domain"]
+                ev["is_homepage_only"] = info["is_homepage_only"]
+                ev["url_status"] = info["url_status"]
+                ev["url_check"] = info["url_check"]
+                ev["is_not_found"] = info["is_not_found"]
                 if ev.get("title") == orig:
                     ev["title"] = resolved
                 changed = True
@@ -1262,9 +1426,10 @@ def render_report_markdown(report: dict[str, Any]) -> str:
                 extra = " · ".join(x for x in (ev.get("publisher"), ev.get("date")) if x)
                 suffix = f"（{extra}）" if extra else ""
                 hp_flag = " ⚠️（仅站点主页，非具体原文）" if ev.get("is_homepage_only") else ""
+                nf_flag = " ⚠️（原链接返回 404，可能已失效）" if ev.get("is_not_found") else ""
                 source_text = _format_evidence_source(ev)
                 source_note = f" <sub>出处：{source_text}</sub>" if source_text else ""
-                lines.append(f"  - {link}{suffix}{hp_flag}{source_note}")
+                lines.append(f"  - {link}{suffix}{hp_flag}{nf_flag}{source_note}")
                 if ev.get("excerpt"):
                     lines.append(f"    - 原文摘录：{ev['excerpt']}")
                 if ev.get("chinese_explanation"):
@@ -1354,11 +1519,16 @@ def render_report_html(report: dict[str, Any]) -> str:
                     if ev.get("is_homepage_only")
                     else ""
                 )
+                nf_html = (
+                    f' {pill("原链接疑似失效 (404)", "amber")}'
+                    if ev.get("is_not_found")
+                    else ""
+                )
                 ex = f'<div class="ev-ex">原文：{esc(ev.get("excerpt", ""))}</div>' if ev.get("excerpt") else ""
                 cn = f'<div class="ev-cn">释义：{esc(ev.get("chinese_explanation", ""))}</div>' if ev.get("chinese_explanation") else ""
                 source_text = _format_evidence_source(ev)
                 src_html = f'<div class="ev-source">出处：{esc(source_text)}</div>' if source_text else ""
-                evs.append(f'<li class="ev-item"><div>{link}{sub_html}{hp_html}</div>{ex}{cn}{src_html}</li>')
+                evs.append(f'<li class="ev-item"><div>{link}{sub_html}{hp_html}{nf_html}</div>{ex}{cn}{src_html}</li>')
             ev_block = f'<ul class="ev-list">{"".join(evs)}</ul>' if evs else '<p class="muted">无外部来源摘录</p>'
             quote_block = f'<div class="quote">原话：{esc(claim.get("original_quote", ""))}</div>' if claim.get("original_quote") else ""
             cond_block = f'<p><b>适用语境与限制：</b>{esc(claim.get("context_conditions", ""))}</p>' if claim.get("context_conditions") else ""

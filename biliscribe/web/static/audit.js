@@ -2309,6 +2309,7 @@
           var domainLabel = href ? displayUrlPath(href) : "";
           var kindLabel = [ev.publisher, ev.date].filter(Boolean).join(" · ");
           var hpWarn = ev.is_homepage_only ? '<span class="home-warn">仅站点主页，非具体原文</span>' : "";
+          var nfWarn = ev.is_not_found ? '<span class="home-warn">链接疑似失效 (404)</span>' : "";
           var summaryHtml = ev.chinese_explanation
             ? '<p class="ev-summary">' + renderInlineCode(ev.chinese_explanation) + "</p>"
             : "";
@@ -2317,7 +2318,7 @@
             : "";
 
           var inner = '<div class="ev-top">'
-            + '<div class="ev-title-wrap"><span class="ev-title">' + esc(ev.title || href || "参考来源") + "</span>" + hpWarn + "</div>"
+            + '<div class="ev-title-wrap"><span class="ev-title">' + esc(ev.title || href || "参考来源") + "</span>" + hpWarn + nfWarn + "</div>"
             + (href ? '<span class="ev-arrow" aria-hidden="true">↗</span>' : "")
             + "</div>"
             + summaryHtml
