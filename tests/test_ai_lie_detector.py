@@ -295,6 +295,7 @@ def test_parse_output_sorting_xss_sanitization_and_markdown_fallback():
         coverage=coverage,
         duration_seconds=12.4,
         tool_calls=3,
+        verify_urls=False,
     )
     assert report["parse_mode"] == "structured"
     # Sorted by risk priority: false_claim -> misleading_exaggeration -> supported
@@ -350,6 +351,7 @@ def test_history_store_pruning_search_and_path_safety(tmp_path):
             duration_seconds=1.0,
             tool_calls=1,
             report_id=f"rep_000{i}",
+            verify_urls=False,
         )
         store.save(rep, max_items=5)
         time.sleep(0.01)
@@ -365,7 +367,12 @@ def test_history_store_pruning_search_and_path_safety(tmp_path):
 
 
 def test_web_audit_api_full_lifecycle(tmp_path, monkeypatch):
+    import httpx
     import biliscribe.web.server as server
+
+    transport = httpx.MockTransport(lambda req: httpx.Response(200))
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: real_client(*a, transport=transport, **kw))
 
     class FakeExtractJobs:
         def get(self, job_id):
@@ -629,6 +636,7 @@ def test_stream_event_parser_dsh_events_queries_and_tool_errors():
         duration_seconds=5.0,
         tool_calls=2,
         tool_errors=2,
+        verify_urls=False,
     )
     assert report["meta"]["web_search_degraded"] is True
     assert report["meta"]["tool_errors"] == 2
@@ -727,6 +735,7 @@ def test_html_and_markdown_export_asr_provenance_anomalies_and_homepage_flag():
         coverage=cov,
         duration_seconds=6.5,
         tool_calls=2,
+        verify_urls=False,
     )
 
     assert report["overview"]["risk_level"] == "high"
@@ -747,6 +756,12 @@ def test_html_and_markdown_export_asr_provenance_anomalies_and_homepage_flag():
 
 
 def test_audit_job_manager_concurrent_create_starts_single_worker(tmp_path, monkeypatch):
+    import httpx
+
+    transport = httpx.MockTransport(lambda req: httpx.Response(200))
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: real_client(*a, transport=transport, **kw))
+
     started_threads: list[threading.Thread] = []
     real_thread_cls = threading.Thread
 
@@ -873,6 +888,7 @@ def test_real_asr_provenance_schema_and_html_defense_in_depth():
         coverage=cov,
         duration_seconds=4.2,
         tool_calls=2,
+        verify_urls=False,
     )
     # Tamper persisted report with unsafe URL and None tool_calls to test HTML defense-in-depth
     report["claims"][0]["evidence"].append({
@@ -1200,6 +1216,7 @@ def test_long_video_transcript_preview_aligns_with_covered_segments():
         coverage=cov,
         duration_seconds=1.0,
         tool_calls=1,
+        verify_urls=False,
     )
     assert len(report["transcript"]) == 2000
     assert report["transcript"][-1]["index"] == 2000
@@ -1260,6 +1277,7 @@ def test_thesis_statement_parsing_and_legacy_report_compatibility():
         coverage=cov,
         duration_seconds=2.0,
         tool_calls=2,
+        verify_urls=False,
     )
     assert rep_new["overview"]["thesis_statement"] == "该产品能让任意手机续航翻倍且完全零发热。"
     assert "视频核心主张" in render_report_markdown(rep_new)
@@ -1276,6 +1294,7 @@ def test_thesis_statement_parsing_and_legacy_report_compatibility():
         coverage=cov,
         duration_seconds=2.0,
         tool_calls=2,
+        verify_urls=False,
     )
     assert rep_legacy["overview"]["thesis_statement"] == ""
     assert rep_legacy["key_points"] == []
@@ -1374,6 +1393,7 @@ def test_google_redirect_url_resolution_and_source_attribution(tmp_path, monkeyp
     legacy_rep["id"] = "rep_legacy_redirect"
     legacy_claim = next(c for c in legacy_rep["claims"] if c["claim_text"] == target_claim_text)
     legacy_claim["evidence"][0]["url"] = redirect_article
+    legacy_claim["evidence"][0].pop("url_check", None)
     store.save(legacy_rep)
 
     loaded = store.get("rep_legacy_redirect")
@@ -1484,5 +1504,110 @@ def test_url_verification_multi_angle_retries(monkeypatch):
     assert res_to["domain"] == "example.com"
     assert res_to["url_check"] == "timeout"
     assert res_to["is_not_found"] is False
+
+
+def test_review_fixes_ssrf_non_redirect_and_quote_verification(tmp_path, monkeypatch):
+    import httpx
+    from biliscribe import lie_detector as ld
+
+    probed_urls: list[str] = []
+    expired_redir = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/EXPIRED_404"
+    ordinary_404 = "https://www.example.com/fake-codex-page"
+    ssrf_redirect = "https://www.example.com/redir-to-local"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        probed_urls.append(u)
+        if u == expired_redir:
+            return httpx.Response(404)
+        if u == ordinary_404:
+            return httpx.Response(404)
+        if u == ssrf_redirect:
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1:8765/internal"})
+        return httpx.Response(200)
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.Client
+
+    def fake_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+
+    # 1) SSRF direct & redirect blocking
+    assert ld._is_safe_public_probe_url("http://127.0.0.1:8765/api") is False
+    assert ld._is_safe_public_probe_url("http://localhost:8000/") is False
+    assert ld._is_safe_public_probe_url("http://192.168.1.10/admin") is False
+    assert ld._is_safe_public_probe_url("http://169.254.169.254/latest/meta-data/") is False
+
+    ssrf_res = ld._resolve_and_verify_url(ssrf_redirect)
+    assert ssrf_res["url_check"] == "blocked_ssrf"
+    assert not any("127.0.0.1" in u for u in probed_urls)
+
+    # 2) Non-Google ordinary URL (e.g., codex/dsh) is verified when verify_urls=True
+    inp = _sample_input()
+    _, cov = build_audit_prompt(inp)
+    payload = json.loads(_sample_json_output())
+    # Claim 0: match real subtitle quote; Claim 1: fabricated quote
+    payload["claims"][0]["source_location"] = "subtitle"
+    payload["claims"][0]["original_quote"] = inp.body[0]["content"]
+    payload["claims"][0]["evidence"] = [
+        {
+            "title": "Fake Codex Link",
+            "url": ordinary_404,
+            "publisher": "Example",
+            "date": "2026",
+            "stance": "refutes",
+            "excerpt": "Excerpt",
+            "chinese_explanation": "释义",
+        }
+    ]
+    payload["claims"][1]["original_quote"] = "这是一句原字幕里完全不存在的捏造台词"
+    payload["claims"][1]["evidence"] = []
+
+    rep = parse_audit_output(
+        json.dumps(payload, ensure_ascii=False),
+        audit_input=inp,
+        engine_id="codex",
+        strictness="balanced",
+        coverage=cov,
+        duration_seconds=1.0,
+        tool_calls=1,
+        verify_urls=True,
+    )
+    c0 = next(c for c in rep["claims"] if c["claim_text"] == payload["claims"][0]["claim_text"])
+    c1 = next(c for c in rep["claims"] if c["claim_text"] == payload["claims"][1]["claim_text"])
+    assert c0["quote_verified"] is True
+    assert c1["quote_verified"] is False
+    assert c0["evidence"][0]["url_check"] == "not_found"
+    assert c0["evidence"][0]["is_not_found"] is True
+
+    # 3) Expired Google redirect (404, resolved == orig) still persists url_check/is_not_found
+    store = AuditHistoryStore(directory=tmp_path)
+    hist_rep = json.loads(json.dumps(rep))
+    hist_rep["id"] = "rep_expired_redir"
+    hist_c0 = next(c for c in hist_rep["claims"] if c["claim_text"] == payload["claims"][0]["claim_text"])
+    hist_c0["evidence"][0] = {
+        "title": "Expired Redirect",
+        "url": expired_redir,
+        "publisher": "Google",
+        "date": "2026",
+    }
+    store.save(hist_rep)
+
+    probed_urls.clear()
+    loaded = store.get("rep_expired_redir")
+    assert loaded is not None
+    loaded_c0 = next(c for c in loaded["claims"] if c["claim_text"] == payload["claims"][0]["claim_text"])
+    assert loaded_c0["evidence"][0]["url"] == expired_redir
+    assert loaded_c0["evidence"][0]["url_check"] == "not_found"
+    assert loaded_c0["evidence"][0]["is_not_found"] is True
+
+    # Second load must NOT re-probe the persisted 404 redirect
+    probed_urls.clear()
+    loaded2 = store.get("rep_expired_redir")
+    assert loaded2 is not None
+    assert probed_urls == []
 
 

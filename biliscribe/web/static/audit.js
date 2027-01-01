@@ -2301,6 +2301,9 @@
     } else {
       ctxHtml = '<div style="padding:10px 12px;font-size:13px;color:var(--sub);">该分论点来自标题或综合概括，未绑定单一时间轴原句。</div>';
     }
+    if (claim.quote_verified === false) {
+      ctxHtml += '<div class="ev-source-label" style="margin-top:6px;">注：未在原字幕中精确匹配到该原话</div>';
+    }
 
     var evs = claim.evidence || [];
     var evHtml = evs.length
@@ -2327,8 +2330,8 @@
                 ? '<div class="ev-footer">'
                   + (domainLabel
                     ? '<span class="ev-domain-wrap"><span class="ev-domain-dot"></span><span class="ev-source-label">出处：</span>' + esc(domainLabel) + "</span>"
+                      + (kindLabel ? '<span class="ev-kind">' + esc(kindLabel) + "</span>" : "")
                     : '<span class="ev-source-label">出处：' + esc(kindLabel) + "</span>")
-                  + (kindLabel ? '<span class="ev-kind">' + esc(kindLabel) + "</span>" : "")
                   + "</div>"
                 : "");
 

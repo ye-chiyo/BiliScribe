@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import datetime as _dt
 import html
+import ipaddress
 import json
 import os
 import queue
 import random
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -321,10 +323,54 @@ def _extract_domain(url: str) -> str:
     safe = _safe_http_url(url)
     if not safe:
         return ""
-    host = urlsplit(safe).netloc.lower()
+    host = (urlsplit(safe).hostname or "").lower()
     if host.startswith("www."):
         host = host[4:]
     return host
+
+
+def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    )
+
+
+def _is_safe_public_probe_url(url: str) -> bool:
+    """SSRF 防护：拒绝本机、环回、内网及保留地址。"""
+    safe = _safe_http_url(url)
+    if not safe:
+        return False
+    host = (urlsplit(safe).hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    if host.endswith((".localhost", ".local", ".internal")):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return not _is_non_public_ip(ip_obj)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        # 离线或测试 Mock 环境下无法解析 DNS 时交由上层 HTTP 客户端处理
+        return True
+    for info in infos:
+        addr = info[4][0] if info and len(info) >= 5 and info[4] else ""
+        if not addr:
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(addr.split("%")[0])
+            if _is_non_public_ip(ip_obj):
+                return False
+        except ValueError:
+            continue
+    return True
 
 
 def _is_google_redirect_url(url: str) -> bool:
@@ -358,6 +404,8 @@ def _probe_single_hop(
     timeout: float,
     max_retries: int,
     sleep_fn: Any,
+    domain_pacer: Any | None = None,
+    deadline: float | None = None,
 ) -> tuple[int | None, str, str]:
     """对单跳 URL 执行多角度轻量探测：HEAD -> GET 降级 + 429/5xx 退避重试 + 超时重试。
 
@@ -367,6 +415,10 @@ def _probe_single_hop(
 
     last_state = "unreachable"
     for attempt in range(max_retries + 1):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None, "", "timeout"
+        if domain_pacer is not None:
+            domain_pacer(_extract_domain(url) or "_default")
         try:
             resp = http_client.head(
                 url,
@@ -392,13 +444,13 @@ def _probe_single_hop(
                     retry_after = get_resp.headers.get("retry-after")
         except httpx.TimeoutException:
             last_state = "timeout"
-            if attempt < max_retries:
+            if attempt < max_retries and (deadline is None or time.monotonic() + 0.35 < deadline):
                 sleep_fn(0.35 * (attempt + 1))
                 continue
             return None, "", last_state
         except Exception:
             last_state = "unreachable"
-            if attempt < max_retries:
+            if attempt < max_retries and (deadline is None or time.monotonic() + 0.3 < deadline):
                 sleep_fn(0.3)
                 continue
             return None, "", last_state
@@ -409,6 +461,8 @@ def _probe_single_hop(
                 wait_s = _parse_retry_after(retry_after, max_wait=3.0)
                 if wait_s is None:
                     wait_s = min(2.5, 0.4 * (2 ** attempt) + random.uniform(0.05, 0.25))
+                if deadline is not None and time.monotonic() + wait_s >= deadline:
+                    return status_code, location, last_state
                 sleep_fn(wait_s)
                 continue
             return status_code, location, last_state
@@ -432,8 +486,10 @@ def _resolve_and_verify_url(
     max_hops: int = 5,
     max_retries: int = 2,
     sleep_fn: Any = time.sleep,
+    domain_pacer: Any | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
-    """解析 Google 中转链接并探测最终真实网址，保留阶段性跳转成果。"""
+    """解析中转链接并探测最终真实网址（含 SSRF 拦截与阶段成果保留）。"""
     safe = _safe_http_url(url)
     if not safe:
         return {
@@ -442,6 +498,15 @@ def _resolve_and_verify_url(
             "is_homepage_only": False,
             "url_status": None,
             "url_check": "invalid",
+            "is_not_found": False,
+        }
+    if not _is_safe_public_probe_url(safe):
+        return {
+            "url": safe,
+            "domain": _extract_domain(safe),
+            "is_homepage_only": _is_homepage_only_url(safe),
+            "url_status": None,
+            "url_check": "blocked_ssrf",
             "is_not_found": False,
         }
 
@@ -454,12 +519,21 @@ def _resolve_and_verify_url(
     final_check = "unreachable"
     try:
         for _ in range(max_hops):
+            if deadline is not None and time.monotonic() >= deadline:
+                final_check = "timeout"
+                break
+            if not _is_safe_public_probe_url(current):
+                final_status = None
+                final_check = "blocked_ssrf"
+                break
             status_code, location, check_state = _probe_single_hop(
                 http_client,
                 current,
                 timeout=timeout,
                 max_retries=max_retries,
                 sleep_fn=sleep_fn,
+                domain_pacer=domain_pacer,
+                deadline=deadline,
             )
             final_status = status_code
             final_check = check_state
@@ -467,6 +541,10 @@ def _resolve_and_verify_url(
             if status_code is not None and 300 <= status_code < 400 and location:
                 next_url = _safe_http_url(urljoin(current, location))
                 if not next_url or next_url == current:
+                    break
+                if not _is_safe_public_probe_url(next_url):
+                    final_status = None
+                    final_check = "blocked_ssrf"
                     break
                 current = next_url
                 continue
@@ -501,8 +579,15 @@ def _resolve_redirect_url(
     return _resolve_and_verify_url(safe, client=client, timeout=timeout, max_hops=max_hops)["url"]
 
 
-def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.0) -> bool:
-    """批量将报告中未解析的 Google 中转链接替换为原始链接并记录可访问性，返回是否有更新。"""
+def _resolve_report_redirect_urls(
+    report: dict[str, Any],
+    *,
+    timeout: float = 5.0,
+    max_retries: int = 2,
+    total_budget: float = 12.0,
+    include_non_redirect: bool = True,
+) -> bool:
+    """批量还原报告中的中转链接并对全部外部链接做存活/首页校验，返回是否有更新。"""
     claims = report.get("claims")
     if not isinstance(claims, list):
         return False
@@ -516,7 +601,12 @@ def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.
             if not isinstance(ev, dict):
                 continue
             ev_url = _safe_http_url(str(ev.get("url") or ""))
-            if ev_url and _is_google_redirect_url(ev_url) and ev_url not in seen:
+            if not ev_url or ev_url in seen:
+                continue
+            needs_check = (not ev.get("url_check")) if include_non_redirect else (
+                _is_google_redirect_url(ev_url) and not ev.get("url_check")
+            )
+            if needs_check:
                 seen.add(ev_url)
                 targets.append(ev_url)
 
@@ -529,39 +619,49 @@ def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.
     domain_locks: dict[str, threading.Lock] = {}
     domain_last_hit: dict[str, float] = {}
     locks_guard = threading.Lock()
+    deadline = time.monotonic() + max(1.0, float(total_budget))
 
-    def _run_one(http_client: Any, target_url: str) -> dict[str, Any]:
-        host = _extract_domain(target_url) or "_default"
+    def _pace_domain(host: str) -> None:
+        key = host or "_default"
         with locks_guard:
-            dlock = domain_locks.setdefault(host, threading.Lock())
+            dlock = domain_locks.setdefault(key, threading.Lock())
         with dlock:
-            last = domain_last_hit.get(host, 0.0)
+            last = domain_last_hit.get(key, 0.0)
             elapsed = time.monotonic() - last
-            if elapsed < 0.25:
-                time.sleep(0.25 - elapsed)
-            res = _resolve_and_verify_url(target_url, client=http_client, timeout=timeout)
-            domain_last_hit[host] = time.monotonic()
-            return res
+            if elapsed < 0.2:
+                wait = min(0.2 - elapsed, max(0.0, deadline - time.monotonic()))
+                if wait > 0:
+                    time.sleep(wait)
+            domain_last_hit[key] = time.monotonic()
 
-    with httpx.Client(follow_redirects=False, timeout=timeout) as client:
-        if len(targets) == 1:
-            resolved_map[targets[0]] = _run_one(client, targets[0])
-        else:
-            workers = min(4, len(targets))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {pool.submit(_run_one, client, u): u for u in targets}
-                for fut, orig in futures.items():
-                    try:
-                        resolved_map[orig] = fut.result()
-                    except Exception:
-                        resolved_map[orig] = {
-                            "url": orig,
-                            "domain": _extract_domain(orig),
-                            "is_homepage_only": _is_homepage_only_url(orig),
-                            "url_status": None,
-                            "url_check": "unreachable",
-                            "is_not_found": False,
-                        }
+    def _run_one(target_url: str) -> dict[str, Any] | None:
+        if time.monotonic() >= deadline:
+            return None
+        with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+            return _resolve_and_verify_url(
+                target_url,
+                client=client,
+                timeout=timeout,
+                max_retries=max_retries,
+                domain_pacer=_pace_domain,
+                deadline=deadline,
+            )
+
+    if len(targets) == 1:
+        res = _run_one(targets[0])
+        if res is not None:
+            resolved_map[targets[0]] = res
+    else:
+        workers = min(4, len(targets))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_run_one, u): u for u in targets}
+            for fut, orig in futures.items():
+                try:
+                    res = fut.result()
+                    if res is not None:
+                        resolved_map[orig] = res
+                except Exception:
+                    continue
 
     changed = False
     for claim in claims:
@@ -574,18 +674,56 @@ def _resolve_report_redirect_urls(report: dict[str, Any], *, timeout: float = 5.
             info = resolved_map.get(orig)
             if not info:
                 continue
-            resolved = info["url"]
-            if resolved and resolved != orig:
+            resolved = info["url"] or orig
+            if (
+                resolved != orig
+                or ev.get("domain") != info["domain"]
+                or ev.get("url_status") != info["url_status"]
+                or ev.get("url_check") != info["url_check"]
+                or ev.get("is_not_found") != info["is_not_found"]
+                or ev.get("is_homepage_only") != info["is_homepage_only"]
+            ):
                 ev["url"] = resolved
                 ev["domain"] = info["domain"]
                 ev["is_homepage_only"] = info["is_homepage_only"]
                 ev["url_status"] = info["url_status"]
                 ev["url_check"] = info["url_check"]
                 ev["is_not_found"] = info["is_not_found"]
-                if ev.get("title") == orig:
+                if ev.get("title") == orig and resolved != orig:
                     ev["title"] = resolved
                 changed = True
     return changed
+
+
+_QUOTE_PUNCT_RE = re.compile(r"[\s，。！？、；：“”‘’\"'()（）【】\[\].,!?;:\-—…·]+")
+
+
+def _normalize_quote_text(text: str) -> str:
+    return _QUOTE_PUNCT_RE.sub("", str(text or "").strip().lower())
+
+
+def _verify_claim_against_transcript(
+    original_quote: str,
+    source_location: str,
+    body: list[dict[str, Any]],
+) -> tuple[bool | None, str]:
+    """用本地字符串确定性核对 AI 引用的原话是否真实存在于原字幕中。"""
+    norm_quote = _normalize_quote_text(original_quote)
+    if not norm_quote or not body or source_location != "subtitle":
+        return None, ""
+    norm_lines = [_normalize_quote_text(str(item.get("content") or "")) for item in body]
+    norm_full = "".join(norm_lines)
+    if not norm_full:
+        return None, ""
+    if norm_quote in norm_full:
+        return True, "原话已在原字幕中核对"
+    # 允许模型抽取连续片段时的轻微截断：检查核心子串（至少 8 字或 60% 长度）
+    if len(norm_quote) >= 12:
+        win = max(8, int(len(norm_quote) * 0.6))
+        for start in (0, len(norm_quote) - win):
+            if norm_quote[start:start + win] in norm_full:
+                return True, "原话核心片段已在原字幕中核对"
+    return False, "未在原字幕中匹配到该原话"
 
 
 def _format_evidence_source(ev: dict[str, Any]) -> str:
@@ -984,6 +1122,7 @@ def parse_audit_output(
     tool_calls: int,
     tool_errors: int = 0,
     report_id: str | None = None,
+    verify_urls: bool = True,
 ) -> dict[str, Any]:
     """解析本地 Agent 输出为规范测谎报告；JSON 异常时降级保留原始 Markdown。"""
     now = time.time()
@@ -1106,6 +1245,7 @@ def parse_audit_output(
             evidence_list.append({
                 "title": ev_title or ev_url or "参考来源",
                 "url": ev_url,
+                "domain": _extract_domain(ev_url),
                 "is_homepage_only": _is_homepage_only_url(ev_url),
                 "publisher": str(ev.get("publisher") or "").strip(),
                 "date": str(ev.get("date") or "").strip(),
@@ -1113,11 +1253,16 @@ def parse_audit_output(
                 "excerpt": ev_excerpt,
                 "chinese_explanation": ev_cn,
             })
+        src_loc = str(item.get("source_location") or "subtitle").strip().lower()
+        orig_quote = str(item.get("original_quote") or "").strip()
+        quote_ok, quote_note = _verify_claim_against_transcript(orig_quote, src_loc, audit_input.body)
         claims.append({
             "claim_text": claim_text,
-            "source_location": str(item.get("source_location") or "subtitle").strip().lower(),
+            "source_location": src_loc,
             "timestamp": str(item.get("timestamp") or "").strip(),
-            "original_quote": str(item.get("original_quote") or "").strip(),
+            "original_quote": orig_quote,
+            "quote_verified": quote_ok,
+            "quote_match_note": quote_note,
             "verdict": verdict,
             "verdict_label": vmeta["label"],
             "verdict_tone": vmeta["tone"],
@@ -1190,7 +1335,8 @@ def parse_audit_output(
         "raw_markdown": "",
         "transcript": transcript_preview,
     }
-    _resolve_report_redirect_urls(report)
+    if verify_urls:
+        _resolve_report_redirect_urls(report, include_non_redirect=True)
     return report
 
 
@@ -1248,7 +1394,13 @@ class AuditHistoryStore:
                 report = json.loads(path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 return None
-        if isinstance(report, dict) and _resolve_report_redirect_urls(report):
+        if isinstance(report, dict) and _resolve_report_redirect_urls(
+            report,
+            timeout=2.0,
+            max_retries=0,
+            total_budget=4.0,
+            include_non_redirect=True,
+        ):
             with self._lock:
                 if path.is_file():
                     try:
