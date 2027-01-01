@@ -329,7 +329,15 @@ def _extract_domain(url: str) -> str:
     return host
 
 
+_TUN_FAKE_IP_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("2001:2::/48"),
+)
+
+
 def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
     return (
         ip_obj.is_private
         or ip_obj.is_loopback
@@ -340,8 +348,14 @@ def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     )
 
 
+def _is_tun_fake_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return any(ip_obj in net for net in _TUN_FAKE_IP_NETWORKS)
+
+
 def _is_safe_public_probe_url(url: str) -> bool:
-    """SSRF 防护：拒绝本机、环回、内网及保留地址。"""
+    """SSRF 防护：拒绝本机、环回、内网及保留地址（DNS 解析放行代理 TUN Fake-IP）。"""
     safe = _safe_http_url(url)
     if not safe:
         return False
@@ -366,6 +380,8 @@ def _is_safe_public_probe_url(url: str) -> bool:
             continue
         try:
             ip_obj = ipaddress.ip_address(addr.split("%")[0])
+            if _is_tun_fake_ip(ip_obj):
+                continue
             if _is_non_public_ip(ip_obj):
                 return False
         except ValueError:

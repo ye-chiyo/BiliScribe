@@ -1303,8 +1303,15 @@ def test_thesis_statement_parsing_and_legacy_report_compatibility():
 
 
 def test_google_redirect_url_resolution_and_source_attribution(tmp_path, monkeypatch):
+    import socket
     import httpx
     from biliscribe import lie_detector as ld
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
 
     redirect_article = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_ARTICLE"
     redirect_home = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_HOME"
@@ -1406,8 +1413,15 @@ def test_google_redirect_url_resolution_and_source_attribution(tmp_path, monkeyp
 
 
 def test_url_verification_multi_angle_retries(monkeypatch):
+    import socket
     import httpx
     from biliscribe import lie_detector as ld
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
 
     redir_429_ok = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_429_OK"
     redir_429_exhaust = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/R_429_EXHAUST"
@@ -1507,8 +1521,15 @@ def test_url_verification_multi_angle_retries(monkeypatch):
 
 
 def test_review_fixes_ssrf_non_redirect_and_quote_verification(tmp_path, monkeypatch):
+    import socket
     import httpx
     from biliscribe import lie_detector as ld
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
 
     probed_urls: list[str] = []
     expired_redir = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/EXPIRED_404"
@@ -1540,6 +1561,28 @@ def test_review_fixes_ssrf_non_redirect_and_quote_verification(tmp_path, monkeyp
     assert ld._is_safe_public_probe_url("http://localhost:8000/") is False
     assert ld._is_safe_public_probe_url("http://192.168.1.10/admin") is False
     assert ld._is_safe_public_probe_url("http://169.254.169.254/latest/meta-data/") is False
+    assert ld._is_safe_public_probe_url("http://198.18.0.168/") is False
+    assert ld._is_safe_public_probe_url("http://[2001:2::1d]/") is False
+
+    # 1b) Public domain resolved via proxy TUN Fake-IP (198.18.0.0/15, 2001:2::/48) is allowed,
+    #     while DNS resolution to real private/loopback IPs stays blocked.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.168", 0)),
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:2::1d", 0)),
+            ],
+        )
+        assert ld._is_safe_public_probe_url("https://www.example.com/article") is True
+
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))],
+        )
+        assert ld._is_safe_public_probe_url("https://evil.example.com/") is False
 
     ssrf_res = ld._resolve_and_verify_url(ssrf_redirect)
     assert ssrf_res["url_check"] == "blocked_ssrf"
